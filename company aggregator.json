@@ -36,7 +36,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Accumulate one incoming batch into workflow static data, keyed by runId.\n// Returns one item with isComplete=true only on the last batch of a run; every\n// other call returns isComplete=false so the IF node silently 200s.\nconst body = ($json.body && typeof $json.body === 'object') ? $json.body : $json;\n\nconst runId           = String(body.runId || '').trim();\nconst batchIndex      = Number(body.batchIndex ?? 0);\nconst totalBatches    = Math.max(1, Number(body.totalBatches ?? 1));\nconst deliveryChannel = String(body.deliveryChannel || 'slack').toLowerCase();\nconst replyEmail      = String(body.replyEmail || '').trim();\nconst slackThreadTs   = String(body.slackThreadTs || '').trim();\nconst slackChannelId  = String(body.slackChannelId || 'C0ATXUJ2E2G').trim();\nconst csvRows         = Array.isArray(body.csvRows) ? body.csvRows : [];\n\nif (!runId) {\n  return [{ json: { ok: false, error: 'missing runId', isComplete: false } }];\n}\n\nconst store = $getWorkflowStaticData('global');\nstore.runs = store.runs || {};\nconst key = 'run_' + runId;\n\nif (!store.runs[key]) {\n  store.runs[key] = {\n    rows: [],\n    received: 0,\n    seenBatches: {},\n    expected: totalBatches,\n    meta: {\n      deliveryChannel,\n      replyEmail,\n      slackThreadTs,\n      slackChannelId,\n      startedAt: Date.now(),\n      runId\n    }\n  };\n}\n\nconst run = store.runs[key];\nif (totalBatches && totalBatches > run.expected) run.expected = totalBatches;\n\n// Idempotent: duplicate batch posts don't double-count.\nconst batchKey = 'b_' + batchIndex;\nif (!run.seenBatches[batchKey]) {\n  run.seenBatches[batchKey] = true;\n  run.received += 1;\n  for (const r of csvRows) run.rows.push(r);\n}\n\n// Backfill any meta the first batch didn't carry.\nif (!run.meta.replyEmail && replyEmail) run.meta.replyEmail = replyEmail;\nif (!run.meta.slackThreadTs && slackThreadTs) run.meta.slackThreadTs = slackThreadTs;\nif (!run.meta.slackChannelId && slackChannelId) run.meta.slackChannelId = slackChannelId;\nif (!run.meta.deliveryChannel && deliveryChannel) run.meta.deliveryChannel = deliveryChannel;\n\nconst isComplete = run.received >= run.expected;\n\nreturn [{\n  json: {\n    ok: true,\n    runId,\n    received: run.received,\n    expected: run.expected,\n    isComplete,\n    _meta: run.meta\n  }\n}];"
+        "jsCode": "// Accumulate one incoming batch into workflow static data, keyed by runId.\n// Returns one item with isComplete=true only on the last batch of a run; every\n// other call returns isComplete=false so the IF node silently 200s.\nconst body = ($json.body && typeof $json.body === 'object') ? $json.body : $json;\n\nconst runId           = String(body.runId || '').trim();\nconst batchIndex      = Number(body.batchIndex ?? 0);\nconst totalBatches    = Math.max(1, Number(body.totalBatches ?? 1));\nconst deliveryChannel = String(body.deliveryChannel || 'slack').toLowerCase();\nconst replyEmail      = String(body.replyEmail || '').trim();\nconst slackThreadTs   = String(body.slackThreadTs || '').trim();\nconst slackChannelId  = String(body.slackChannelId || 'C0ATXUJ2E2G').trim();\nconst csvRows         = Array.isArray(body.csvRows) ? body.csvRows : [];\n\nif (!runId) {\n  return [{ json: { ok: false, error: 'missing runId', isComplete: false } }];\n}\n\nconst store = $getWorkflowStaticData('global');\nstore.runs = store.runs || {};\nconst key = 'run_' + runId;\n\nif (!store.runs[key]) {\n  store.runs[key] = {\n    rows: [],\n    received: 0,\n    seenBatches: {},\n    expected: totalBatches,\n    meta: {\n      deliveryChannel,\n      replyEmail,\n      slackThreadTs,\n      slackChannelId,\n      startedAt: Date.now(),\n      lastBatchAt: Date.now(),\n      runId\n    }\n  };\n}\n\nconst run = store.runs[key];\nif (totalBatches && totalBatches > run.expected) run.expected = totalBatches;\n\n// Idempotent: duplicate batch posts don't double-count.\nconst batchKey = 'b_' + batchIndex;\nif (!run.seenBatches[batchKey]) {\n  run.seenBatches[batchKey] = true;\n  run.received += 1;\n  run.meta.lastBatchAt = Date.now();   // watchdog uses this to detect stalls\n  for (const r of csvRows) run.rows.push(r);\n}\n\n// Backfill any meta the first batch didn't carry.\nif (!run.meta.replyEmail && replyEmail) run.meta.replyEmail = replyEmail;\nif (!run.meta.slackThreadTs && slackThreadTs) run.meta.slackThreadTs = slackThreadTs;\nif (!run.meta.slackChannelId && slackChannelId) run.meta.slackChannelId = slackChannelId;\nif (!run.meta.deliveryChannel && deliveryChannel) run.meta.deliveryChannel = deliveryChannel;\n\nconst isComplete = run.received >= run.expected;\nconst rowCount = run.rows.length;\n\nreturn [{\n  json: {\n    ok: true,\n    runId,\n    received: run.received,\n    expected: run.expected,\n    rowCount,\n    isComplete,\n    _meta: run.meta\n  }\n}];"
       },
       "id": "7d5c2f68-daea-4d0a-a095-9641db4eaf54",
       "name": "Append & Count",
@@ -172,7 +172,7 @@
     {
       "parameters": {
         "toRecipients": "={{ $json._replyEmail }}",
-        "subject": "=Company research complete — {{ $json._rowCount }} rows",
+        "subject": "=Company research complete \u2014 {{ $json._rowCount }} rows",
         "bodyContent": "=<p>Your company research run is complete.</p><p><b>{{ $json._rowCount }}</b> rows were processed. The full CSV is attached.</p><p>Run ID: <code>{{ $json._runId }}</code></p>",
         "additionalFields": {
           "bodyContentType": "html"
@@ -248,7 +248,7 @@
         "options": {
           "channelId": "={{ $json._slackChannelId }}",
           "threadTs": "={{ $json._slackThreadTs }}",
-          "title": "📊 Batch enrichment complete."
+          "title": "\ud83d\udcca Batch enrichment complete."
         }
       },
       "id": "f1a1980a-6a78-43c8-9154-2b877c50c553",
@@ -264,6 +264,195 @@
         "slackApi": {
           "id": "gHVA0LYQyhe0Egza",
           "name": "slack Auto Profile  Builder"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ ($json._meta && $json._meta.slackChannelId) || 'C0ATXUJ2E2G' }}",
+          "mode": "id"
+        },
+        "text": "=:hourglass_flowing_sand: Batch {{ $json.received }} of {{ $json.expected }} received ({{ $json.rowCount }} rows so far). Final CSV will arrive when all batches are in.",
+        "otherOptions": {
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ ($json._meta && $json._meta.slackThreadTs) || '' }}"
+            }
+          }
+        }
+      },
+      "id": "1beb569d-75ea-4ee4-8b0a-6b25f07d1783",
+      "name": "Slack: Progress Update",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        80,
+        320
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "gHVA0LYQyhe0Egza",
+          "name": "slack Auto Profile  Builder"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "id": "34a0926c-f978-48e9-a83c-a15b7bfb632e",
+      "name": "Every 10 minutes (watchdog)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        1600,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Find any run where:\n//   - at least one batch arrived (received > 0)\n//   - not all batches arrived (received < expected)\n//   - no new batch in the last 45 minutes (lastBatchAt is stale)\n// Emit ONE item per stalled run so downstream delivery runs once each.\nconst STALL_MS = 45 * 60 * 1000;\nconst now = Date.now();\n\nconst store = $getWorkflowStaticData('global');\nstore.runs = store.runs || {};\n\nconst out = [];\nfor (const key of Object.keys(store.runs)) {\n  const run = store.runs[key];\n  if (!run || !run.meta) continue;\n\n  const received = Number(run.received || 0);\n  const expected = Number(run.expected || 1);\n  const lastBatchAt = Number(run.meta.lastBatchAt || run.meta.startedAt || 0);\n\n  if (received <= 0) continue;\n  if (received >= expected) continue;\n  if (!lastBatchAt || (now - lastBatchAt) < STALL_MS) continue;\n\n  // Compute which batchIndex values were never received.\n  const seen = run.seenBatches || {};\n  const missing = [];\n  for (let i = 0; i < expected; i++) {\n    if (!seen['b_' + i]) missing.push(i);\n  }\n\n  out.push({\n    json: {\n      runId: run.meta.runId,\n      received,\n      expected,\n      missingBatches: missing,\n      _meta: run.meta,\n      _stalled: true,\n      _warning: '\u26a0\ufe0f Partial results: ' + received + ' of ' + expected\n        + ' batches arrived. Batch indexes not received: '\n        + (missing.length ? missing.join(', ') : '(none)') + '.'\n    }\n  });\n}\n\nreturn out;"
+      },
+      "id": "8aca7546-d42a-499d-9a67-bc28c17ef030",
+      "name": "Find Stalled Runs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1840,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// For each stalled run item, pull merged rows out of static data, prepend a\n// warning row so the user opening the CSV instantly sees what happened, and\n// free the slot so memory doesn't grow.\nconst store = $getWorkflowStaticData('global');\nstore.runs = store.runs || {};\n\nconst items = $input.all();\nconst out = [];\n\nfor (const item of items) {\n  const j = item.json || {};\n  const runId = j.runId;\n  const meta = j._meta || {};\n  const warning = j._warning || '';\n  const key = 'run_' + runId;\n  const run = store.runs[key];\n\n  let rows = (run && Array.isArray(run.rows)) ? run.rows.slice() : [];\n  if (run) delete store.runs[key];\n\n  // Prepend a single warning row so the CSV header tells the story.\n  const warningRow = {\n    'Account Name': warning || 'PARTIAL RESULTS \u2014 see Reason',\n    'Status': 'partial_run',\n    'Reason Code': 'WATCHDOG_PARTIAL',\n    'Reason': warning,\n    'Manual Review': 'YES',\n    'Processed At': new Date().toISOString()\n  };\n  rows = [warningRow].concat(rows);\n\n  for (const r of rows) {\n    out.push({\n      json: {\n        ...r,\n        _runId: runId,\n        _rowCount: rows.length,\n        _meta: meta,\n        _stalled: true,\n        _warning: warning,\n        _missingBatches: j.missingBatches || []\n      }\n    });\n  }\n}\n\nreturn out;"
+      },
+      "id": "4477fde1-2da6-4df6-9854-50c9283129a0",
+      "name": "Load Stalled Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2080,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "xls",
+        "options": {}
+      },
+      "id": "8b6ebda6-9d60-4d4e-9631-8b07f6eb6d9f",
+      "name": "Convert Stalled to CSV",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        2320,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Roll up meta from Load Stalled Rows so Slack/Email can pick the right\n// recipient. We work from $('Load Stalled Rows').first() because the\n// converToFile output has only one binary item carrying the spreadsheet.\nconst meta = (() => {\n  try { return $('Load Stalled Rows').first().json._meta || {}; } catch { return {}; }\n})();\nconst runId = (() => {\n  try { return $('Load Stalled Rows').first().json._runId || ''; } catch { return ''; }\n})();\nconst warning = (() => {\n  try { return $('Load Stalled Rows').first().json._warning || ''; } catch { return ''; }\n})();\nconst missing = (() => {\n  try { return $('Load Stalled Rows').first().json._missingBatches || []; } catch { return []; }\n})();\nconst rowCount = (() => {\n  try { return Number($('Load Stalled Rows').first().json._rowCount || 0); } catch { return 0; }\n})();\n\nreturn $input.all().map(item => ({\n  json: {\n    _runId: runId,\n    _rowCount: rowCount,\n    _deliveryChannel: (meta.deliveryChannel || 'slack').toLowerCase(),\n    _replyEmail: meta.replyEmail || '',\n    _slackThreadTs: meta.slackThreadTs || '',\n    _slackChannelId: meta.slackChannelId || 'C0ATXUJ2E2G',\n    _warning: warning,\n    _missingBatches: missing,\n    _stalled: true\n  },\n  binary: item.binary\n}));"
+      },
+      "id": "61893c08-84ba-4675-aebc-a3de3b15bf9a",
+      "name": "Attach Stalled Delivery Meta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2560,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "stalled-slack-check",
+              "leftValue": "={{ $json._deliveryChannel }}",
+              "rightValue": "slack",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "42c94d6a-ea53-411c-96d7-781408a96935",
+      "name": "IF: Stalled Slack?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        2800,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "options": {
+          "channelId": "={{ $json._slackChannelId }}",
+          "threadTs": "={{ $json._slackThreadTs }}",
+          "initialComment": "={{ $json._warning || '\u26a0\ufe0f Partial results delivered by watchdog \u2014 some batches did not arrive.' }}",
+          "title": "\u26a0\ufe0f Partial enrichment results"
+        }
+      },
+      "id": "1c394216-4ef2-44ab-b2ca-72184a2af7ee",
+      "name": "Slack: Upload Stalled CSV",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        3040,
+        320
+      ],
+      "credentials": {
+        "slackApi": {
+          "id": "gHVA0LYQyhe0Egza",
+          "name": "slack Auto Profile  Builder"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "toRecipients": "={{ $json._replyEmail }}",
+        "subject": "=[Partial] Company research stalled \u2014 {{ $json._rowCount }} rows attached",
+        "bodyContent": "=<p><b>{{ $json._warning }}</b></p><p>This is a partial CSV produced because some batches did not reach the aggregator within 45 minutes. Rows received so far are attached.</p><p>Run ID: <code>{{ $json._runId }}</code></p>",
+        "additionalFields": {
+          "bodyContentType": "html"
+        }
+      },
+      "id": "43d267e2-0d3e-4bed-869a-e4d6b85010a6",
+      "name": "Email: Stalled Final Results",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        3040,
+        560
+      ],
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "OIZmG35bq298dfca",
+          "name": "Microsoft Outlook OAuth2 API"
         }
       }
     }
@@ -326,8 +515,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -354,8 +543,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 6 days ago — within 90-day window.",
-                "Error Detail": "Validated 6 days ago — within 90-day window.",
+                "Reason": "Validated 6 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 6 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -382,15 +571,15 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
                 "Parent LinkedIn": ""
               },
               {
-                "Account Name": "Union Bancaire Privée, UBP SA",
+                "Account Name": "Union Bancaire Priv\u00e9e, UBP SA",
                 "Website": "https://www.ubp.com",
                 "Domain": "bp.com",
                 "LinkedIn URL": "https://www.linkedin.com/company/ubp/",
@@ -410,8 +599,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 42 days ago — within 90-day window.",
-                "Error Detail": "Validated 42 days ago — within 90-day window.",
+                "Reason": "Validated 42 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 42 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -438,8 +627,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -466,8 +655,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -494,8 +683,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -522,8 +711,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -550,8 +739,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -578,8 +767,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -606,8 +795,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -634,8 +823,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -647,7 +836,7 @@
                 "Domain": "nestle.com",
                 "LinkedIn URL": "",
                 "Country": "",
-                "Normalized Name": "Nestlé",
+                "Normalized Name": "Nestl\u00e9",
                 "Website Check": "TRUE",
                 "Website Check Detail": "responded_403",
                 "Website Status Code": 403,
@@ -662,8 +851,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -690,8 +879,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -718,8 +907,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -746,8 +935,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 8 days ago — within 90-day window.",
-                "Error Detail": "Validated 8 days ago — within 90-day window.",
+                "Reason": "Validated 8 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 8 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -774,8 +963,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -802,8 +991,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 80 days ago — within 90-day window.",
-                "Error Detail": "Validated 80 days ago — within 90-day window.",
+                "Reason": "Validated 80 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 80 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -830,8 +1019,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -858,8 +1047,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -886,8 +1075,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 56 days ago — within 90-day window.",
-                "Error Detail": "Validated 56 days ago — within 90-day window.",
+                "Reason": "Validated 56 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 56 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -914,8 +1103,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -942,8 +1131,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -970,8 +1159,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -998,8 +1187,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1026,8 +1215,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1054,8 +1243,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1082,8 +1271,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 66 days ago — within 90-day window.",
-                "Error Detail": "Validated 66 days ago — within 90-day window.",
+                "Reason": "Validated 66 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 66 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1110,8 +1299,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1138,8 +1327,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1166,8 +1355,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1194,8 +1383,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1222,8 +1411,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1250,8 +1439,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1278,8 +1467,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1306,8 +1495,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1334,8 +1523,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1362,8 +1551,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1390,8 +1579,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1418,8 +1607,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1446,8 +1635,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1474,8 +1663,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1502,8 +1691,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1530,8 +1719,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 38 days ago — within 90-day window.",
-                "Error Detail": "Validated 38 days ago — within 90-day window.",
+                "Reason": "Validated 38 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 38 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1558,8 +1747,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1586,8 +1775,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1614,8 +1803,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1642,8 +1831,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1670,8 +1859,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1698,8 +1887,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1726,8 +1915,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1754,8 +1943,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1782,8 +1971,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 35 days ago — within 90-day window.",
-                "Error Detail": "Validated 35 days ago — within 90-day window.",
+                "Reason": "Validated 35 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 35 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1810,8 +1999,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1838,8 +2027,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 35 days ago — within 90-day window.",
-                "Error Detail": "Validated 35 days ago — within 90-day window.",
+                "Reason": "Validated 35 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 35 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1866,8 +2055,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1894,8 +2083,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1922,8 +2111,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1950,8 +2139,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -1978,8 +2167,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 15 days ago — within 90-day window.",
-                "Error Detail": "Validated 15 days ago — within 90-day window.",
+                "Reason": "Validated 15 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 15 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2006,8 +2195,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2034,8 +2223,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2062,8 +2251,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2090,8 +2279,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2118,8 +2307,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2146,8 +2335,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2174,8 +2363,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2202,8 +2391,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2230,8 +2419,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2258,8 +2447,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2286,8 +2475,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 80 days ago — within 90-day window.",
-                "Error Detail": "Validated 80 days ago — within 90-day window.",
+                "Reason": "Validated 80 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 80 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2314,8 +2503,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 29 days ago — within 90-day window.",
-                "Error Detail": "Validated 29 days ago — within 90-day window.",
+                "Reason": "Validated 29 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 29 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2342,8 +2531,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2370,8 +2559,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2398,8 +2587,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 16 days ago — within 90-day window.",
-                "Error Detail": "Validated 16 days ago — within 90-day window.",
+                "Reason": "Validated 16 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 16 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2426,8 +2615,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 35 days ago — within 90-day window.",
-                "Error Detail": "Validated 35 days ago — within 90-day window.",
+                "Reason": "Validated 35 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 35 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2454,8 +2643,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2482,8 +2671,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2510,8 +2699,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2538,8 +2727,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2566,8 +2755,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2594,8 +2783,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2622,8 +2811,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2650,8 +2839,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2678,8 +2867,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2706,8 +2895,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 6 days ago — within 90-day window.",
-                "Error Detail": "Validated 6 days ago — within 90-day window.",
+                "Reason": "Validated 6 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 6 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2762,8 +2951,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2790,8 +2979,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2818,8 +3007,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2846,8 +3035,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 6 days ago — within 90-day window.",
-                "Error Detail": "Validated 6 days ago — within 90-day window.",
+                "Reason": "Validated 6 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 6 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2902,8 +3091,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2930,8 +3119,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2958,8 +3147,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -2986,8 +3175,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -3014,8 +3203,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -3042,8 +3231,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -3070,8 +3259,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -3098,8 +3287,8 @@
                 "Action": "Ready",
                 "Confidence": 90,
                 "Reason Code": "CACHE_HIT",
-                "Reason": "Validated 0 days ago — within 90-day window.",
-                "Error Detail": "Validated 0 days ago — within 90-day window.",
+                "Reason": "Validated 0 days ago \u2014 within 90-day window.",
+                "Error Detail": "Validated 0 days ago \u2014 within 90-day window.",
                 "Manual Review": "NO",
                 "Parent Company": "",
                 "Parent Domain": "",
@@ -3150,7 +3339,7 @@
         ],
         [
           {
-            "node": "Respond: Pending",
+            "node": "Slack: Progress Update",
             "type": "main",
             "index": 0
           }
@@ -3235,6 +3424,90 @@
         [
           {
             "node": "Respond: Delivered",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack: Progress Update": {
+      "main": [
+        [
+          {
+            "node": "Respond: Pending",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Every 10 minutes (watchdog)": {
+      "main": [
+        [
+          {
+            "node": "Find Stalled Runs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Find Stalled Runs": {
+      "main": [
+        [
+          {
+            "node": "Load Stalled Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Stalled Rows": {
+      "main": [
+        [
+          {
+            "node": "Convert Stalled to CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert Stalled to CSV": {
+      "main": [
+        [
+          {
+            "node": "Attach Stalled Delivery Meta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Stalled Delivery Meta": {
+      "main": [
+        [
+          {
+            "node": "IF: Stalled Slack?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Stalled Slack?": {
+      "main": [
+        [
+          {
+            "node": "Slack: Upload Stalled CSV",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email: Stalled Final Results",
             "type": "main",
             "index": 0
           }

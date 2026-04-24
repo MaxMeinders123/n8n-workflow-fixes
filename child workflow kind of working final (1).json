@@ -136,7 +136,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const row = $json;\nconst daysSince = row._sfLastValidation\n  ? Math.round((Date.now() - new Date(row._sfLastValidation).getTime()) / 86400000)\n  : 0;\nreturn { json: {\n  ...row,\n  _accountId:            row._sfId || '',\n  _status:               'existing',\n  _matchSource:          row._searchedOn || 'salesforce',\n  _validationSource:     'cache_90day',\n  _reasonCode:           'CACHE_HIT',\n  _reasonDetail:         `Validated ${daysSince} days ago — within 90-day window.`,\n  _confidenceScore:      90,\n  _confidenceLabel:      'high',\n  _requiresManualReview: false,\n  _processingStage:      'cache_checked',\n  _daysSinceValidation:  daysSince,\n  _validationStatus:     'valid',\n  _updatedWebsite:       row._sfWebsite  || row['Website']      || '',\n  _updatedLinkedin:      row._sfLinkedin || row['LinkedIn URL'] || '',\n  _updatedDomain:        row._cleanDomain || row.Domain || '',\n  'Account Name':        row._sfName  || row['Account Name'] || '',\n  'Website':             row._sfWebsite  || row['Website'] || '',\n  'LinkedIn URL':        row._sfLinkedin || row['LinkedIn URL'] || '',\n  _errorMessage: ''\n}};"
+        "jsCode": "const row = $json;\nconst daysSince = row._sfLastValidation\n  ? Math.round((Date.now() - new Date(row._sfLastValidation).getTime()) / 86400000)\n  : 0;\nreturn { json: {\n  ...row,\n  _accountId:            row._sfId || '',\n  _status:               'existing',\n  _matchSource:          row._searchedOn || 'salesforce',\n  _validationSource:     'cache_90day',\n  _reasonCode:           'CACHE_HIT',\n  _reasonDetail:         `Validated ${daysSince} days ago \u2014 within 90-day window.`,\n  _confidenceScore:      90,\n  _confidenceLabel:      'high',\n  _requiresManualReview: false,\n  _processingStage:      'cache_checked',\n  _daysSinceValidation:  daysSince,\n  _validationStatus:     'valid',\n  _updatedWebsite:       row._sfWebsite  || row['Website']      || '',\n  _updatedLinkedin:      row._sfLinkedin || row['LinkedIn URL'] || '',\n  _updatedDomain:        row._cleanDomain || row.Domain || '',\n  'Account Name':        row._sfName  || row['Account Name'] || '',\n  'Website':             row._sfWebsite  || row['Website'] || '',\n  'LinkedIn URL':        row._sfLinkedin || row['LinkedIn URL'] || '',\n  _errorMessage: ''\n}};"
       },
       "id": "5504f1cb-a154-4f20-b9f0-4e9116e3bbd2",
       "name": "Finalize: Cached",
@@ -246,7 +246,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Mode: Run Once for All Items\nconst reqItems = $('Check Website').all();\nconst preItems = $('Merge SF Result').all();\n\nconst DNS_CODES = new Set(['ENOTFOUND','EAI_AGAIN','EAI_FAIL','EAI_NONAME','NXDOMAIN']);\nconst TIMEOUT_CODES = new Set(['ETIMEDOUT','ESOCKETTIMEDOUT','ECONNABORTED','ETIME']);\nconst NET_CODES = new Set(['EHOSTUNREACH','ENETUNREACH','ENETDOWN']);\n\nreturn reqItems.map((reqItem, i) => {\n  const reqResult = reqItem.json ?? {};\n  const pre = preItems[i]?.json ?? {};\n\n  // If the row had no domain, website, or SF website at all, the check used a\n  // placeholder URL — treat any failure as UNKNOWN (no domain to verify, not broken).\n  const noDomainProvided = !pre._cleanDomain && !pre.Website && !pre._sfWebsite;\n\n  const statusCode = reqResult.statusCode;\n  const hasHttpResponse = statusCode !== undefined || reqResult.headers || reqResult.data || reqResult.body;\n\n  if (hasHttpResponse) {\n    let domain_working = 'UNKNoWN';\n    let domain_status = statusCode ? 'responded_' + statusCode : 'responded';\n    let websiteReachable = true;\n\n    if (statusCode >= 200 && statusCode < 400) {\n      domain_working = 'True';\n    } else if (statusCode === 401 || statusCode === 403) {\n      domain_working = 'True'; // site exists, just restricted\n    } else if (statusCode === 404 || statusCode === 410) {\n      domain_working = 'FALSE';\n      websiteReachable = false;\n    } else if (statusCode >= 500) {\n      domain_working = 'Unknown';\n    } else {\n      domain_working = 'Unknown';\n    }\n\n    return {\n      json: {\n        ...pre,\n        domain_working,\n        domain_status,\n        _websiteStatusCode: statusCode || '',\n        _websiteErrorCode: '',\n        _websiteReachable: websiteReachable\n      }\n    };\n  }\n\n  const errObj = reqResult.cause ?? reqResult.error ?? reqResult;\n  const errorCode = String(errObj.code ?? errObj.errno ?? reqResult.code ?? '');\n  const dump = JSON.stringify(reqResult).toLowerCase();\n\n  let domain_working = 'UNKNOWN';\n  let domain_status = 'check_failed_verify_manually';\n\n  if (DNS_CODES.has(errorCode) || dump.includes('enotfound') || dump.includes('getaddrinfo')) {\n    // No domain was provided — placeholder DNS fail is expected, treat as UNKNOWN\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'dns_not_found';\n  } else if (TIMEOUT_CODES.has(errorCode) || dump.includes('etimedout') || dump.includes('timeout')) {\n    domain_working = 'UNKNOWN';\n    domain_status = 'timeout_verify_manually';\n  } else if (errorCode === 'ECONNREFUSED' || dump.includes('econnrefused')) {\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'connection_refused';\n  } else if (errorCode === 'ECONNRESET' || dump.includes('econnreset')) {\n    domain_working = 'UNKNOWN';\n    domain_status = 'connection_reset_verify_manually';\n  } else if (NET_CODES.has(errorCode)) {\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'network_unreachable';\n  } else if (errorCode === 'ERR_INVALID_URL' || dump.includes('invalid url')) {\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'invalid_url_format';\n  } else {\n    domain_working = 'UNKNOWN';\n    domain_status = errorCode ? 'net_error_' + errorCode : 'check_failed_verify_manually';\n  }\n\n  return {\n    json: {\n      ...pre,\n      domain_working,\n      domain_status,\n      _websiteStatusCode: '',\n      _websiteErrorCode: errorCode || '',\n      _websiteReachable: false\n    }\n  };\n});"
+        "jsCode": "// Mode: Run Once for All Items\nconst reqItems = $('Check Website').all();\nconst preItems = $('Merge SF Result').all();\n\nconst DNS_CODES = new Set(['ENOTFOUND','EAI_AGAIN','EAI_FAIL','EAI_NONAME','NXDOMAIN']);\nconst TIMEOUT_CODES = new Set(['ETIMEDOUT','ESOCKETTIMEDOUT','ECONNABORTED','ETIME']);\nconst NET_CODES = new Set(['EHOSTUNREACH','ENETUNREACH','ENETDOWN']);\n\nreturn reqItems.map((reqItem, i) => {\n  const reqResult = reqItem.json ?? {};\n  const pre = preItems[i]?.json ?? {};\n\n  // If the row had no domain, website, or SF website at all, the check used a\n  // placeholder URL \u2014 treat any failure as UNKNOWN (no domain to verify, not broken).\n  const noDomainProvided = !pre._cleanDomain && !pre.Website && !pre._sfWebsite;\n\n  const statusCode = reqResult.statusCode;\n  const hasHttpResponse = statusCode !== undefined || reqResult.headers || reqResult.data || reqResult.body;\n\n  if (hasHttpResponse) {\n    let domain_working = 'UNKNoWN';\n    let domain_status = statusCode ? 'responded_' + statusCode : 'responded';\n    let websiteReachable = true;\n\n    if (statusCode >= 200 && statusCode < 400) {\n      domain_working = 'True';\n    } else if (statusCode === 401 || statusCode === 403) {\n      domain_working = 'True'; // site exists, just restricted\n    } else if (statusCode === 404 || statusCode === 410) {\n      domain_working = 'FALSE';\n      websiteReachable = false;\n    } else if (statusCode >= 500) {\n      domain_working = 'Unknown';\n    } else {\n      domain_working = 'Unknown';\n    }\n\n    return {\n      json: {\n        ...pre,\n        domain_working,\n        domain_status,\n        _websiteStatusCode: statusCode || '',\n        _websiteErrorCode: '',\n        _websiteReachable: websiteReachable\n      }\n    };\n  }\n\n  const errObj = reqResult.cause ?? reqResult.error ?? reqResult;\n  const errorCode = String(errObj.code ?? errObj.errno ?? reqResult.code ?? '');\n  const dump = JSON.stringify(reqResult).toLowerCase();\n\n  let domain_working = 'UNKNOWN';\n  let domain_status = 'check_failed_verify_manually';\n\n  if (DNS_CODES.has(errorCode) || dump.includes('enotfound') || dump.includes('getaddrinfo')) {\n    // No domain was provided \u2014 placeholder DNS fail is expected, treat as UNKNOWN\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'dns_not_found';\n  } else if (TIMEOUT_CODES.has(errorCode) || dump.includes('etimedout') || dump.includes('timeout')) {\n    domain_working = 'UNKNOWN';\n    domain_status = 'timeout_verify_manually';\n  } else if (errorCode === 'ECONNREFUSED' || dump.includes('econnrefused')) {\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'connection_refused';\n  } else if (errorCode === 'ECONNRESET' || dump.includes('econnreset')) {\n    domain_working = 'UNKNOWN';\n    domain_status = 'connection_reset_verify_manually';\n  } else if (NET_CODES.has(errorCode)) {\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'network_unreachable';\n  } else if (errorCode === 'ERR_INVALID_URL' || dump.includes('invalid url')) {\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'invalid_url_format';\n  } else {\n    domain_working = 'UNKNOWN';\n    domain_status = errorCode ? 'net_error_' + errorCode : 'check_failed_verify_manually';\n  }\n\n  return {\n    json: {\n      ...pre,\n      domain_working,\n      domain_status,\n      _websiteStatusCode: '',\n      _websiteErrorCode: errorCode || '',\n      _websiteReachable: false\n    }\n  };\n});"
       },
       "id": "f2e3efe9-9e4b-4316-bba3-9233b5e58da9",
       "name": "Evaluate Website",
@@ -263,16 +263,17 @@
           "options": {
             "caseSensitive": true,
             "leftValue": "",
-            "typeValidation": "strict",
+            "typeValidation": "loose",
             "version": 3
           },
           "conditions": [
             {
-              "leftValue": "={{ 'always' }}",
-              "rightValue": "always",
+              "id": "website-reachable-check",
+              "leftValue": "={{ String($json.domain_working || '').toLowerCase() }}",
+              "rightValue": "false",
               "operator": {
                 "type": "string",
-                "operation": "equals"
+                "operation": "notEquals"
               }
             }
           ],
@@ -291,7 +292,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const row = $json;\nreturn { json: {\n  ...row,\n  _accountId:            '',\n  _status:               'skipped',\n  _matchSource:          'none',\n  _validationSource:     'website_check',\n  _reasonCode:           'WEBSITE_CHECK_FAILED',\n  _reasonDetail:         'Website could not be reached. Status: ' + (row.domain_status || 'timeout'),\n  _confidenceScore:      20,\n  _confidenceLabel:      'low',\n  _requiresManualReview: true,\n  _processingStage:      'website_checked',\n  _validationStatus:     'unverifiable',\n  _updatedWebsite:       row['Website'] || '',\n  _updatedLinkedin:      row['LinkedIn URL'] || '',\n  _updatedDomain:        row.Domain || '',\n  'Account Name':        row['Account Name'] || row._cleanName || '',\n  _errorMessage:         'Website could not be reached automatically'\n}};"
+        "jsCode": "const row = $json;\nreturn { json: {\n  ...row,\n  _accountId:            '',\n  _status:               'error',\n  _matchSource:          'none',\n  _validationSource:     'website_check',\n  _reasonCode:           'DOMAIN_CONFIRMED_BROKEN',\n  _reasonDetail:         'Domain is definitively unreachable (DNS / invalid URL / network unreachable / 404). Likely defunct \u2014 manual review recommended. Detail: ' + (row.domain_status || 'unknown'),\n  _confidenceScore:      20,\n  _confidenceLabel:      'low',\n  _requiresManualReview: true,\n  _processingStage:      'website_checked',\n  _validationStatus:     'unverifiable',\n  _updatedWebsite:       row['Website'] || '',\n  _updatedLinkedin:      row['LinkedIn URL'] || '',\n  _updatedDomain:        row.Domain || '',\n  'Account Name':        row['Account Name'] || row._cleanName || '',\n  _errorMessage:         'Domain confirmed broken (DNS / 404 / network unreachable)'\n}};"
       },
       "id": "ddee26c4-0f15-4f38-8b86-42b80159d33d",
       "name": "Finalize: Unreachable",
@@ -355,7 +356,7 @@
     {
       "parameters": {
         "mode": "runOnceForEachItem",
-        "jsCode": "// Shared Serper parser — context-safe.\n// The Serper HTTP node returns only the Serper response, so we reattach the row\n// that entered the Serper path from Evaluate Website.\n\nlet row = {};\ntry {\n  row = $('Evaluate Website').last().json || {};\n} catch (e) {\n  row = {};\n}\n\nconst original = row._originalRow || {};\nconst serperResult = $json || {};\nconst isError = !!serperResult.error || !Array.isArray(serperResult.organic);\n\nfunction canonLI(v) {\n  let s = String(v || '').trim().toLowerCase().replace(/[\\s<>]+/g, '');\n  if (!s) return '';\n  if (!/^https?:\\/\\//i.test(s)) s = 'https://' + s;\n  if (/linkedin\\.com\\/(jobs|posts|people|school|in|pulse|groups)\\b/i.test(s)) return '';\n\n  const m = s.match(/linkedin\\.com\\/company\\/([^/?#]+)/i);\n  if (!m || !m[1]) return '';\n\n  const slug = decodeURIComponent(m[1]).trim().replace(/\\/+$/, '');\n  return slug ? 'https://www.linkedin.com/company/' + slug : '';\n}\n\nlet foundLinkedin = '';\n\nif (!isError) {\n  const companyName = String(\n    row._cleanName ||\n    row['Account Name'] ||\n    original['Account Name'] ||\n    ''\n  ).toLowerCase().replace(/[^a-z0-9]/g, '');\n\n  for (const r of (serperResult.organic || [])) {\n    const li = canonLI(r.link || '');\n    if (!li) continue;\n\n    const slug = (li.split('/company/')[1] || '').replace(/\\/$/, '').toLowerCase();\n    const slugClean = slug.replace(/[^a-z0-9]/g, '');\n    const titleLow = String(r.title || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n    const snipLow = String(r.snippet || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n\n    if (slug && companyName) {\n      if (\n        slugClean.includes(companyName) ||\n        companyName.includes(slugClean) ||\n        titleLow.includes(companyName) ||\n        snipLow.includes(companyName)\n      ) {\n        foundLinkedin = li;\n        break;\n      }\n    }\n\n    if (!foundLinkedin) foundLinkedin = li;\n  }\n\n  if (!foundLinkedin && serperResult.knowledgeGraph?.attributes) {\n    for (const [key, val] of Object.entries(serperResult.knowledgeGraph.attributes)) {\n      if (String(key).toLowerCase().includes('linkedin')) {\n        const li = canonLI(String(val));\n        if (li) {\n          foundLinkedin = li;\n          break;\n        }\n      }\n    }\n  }\n}\n\nreturn {\n  json: {\n    ...row,\n\n    _updatedLinkedin: foundLinkedin || row._sfLinkedin || row._resolvedLinkedin || row['LinkedIn URL'] || '',\n    'LinkedIn URL': foundLinkedin || row._sfLinkedin || row._resolvedLinkedin || row['LinkedIn URL'] || '',\n\n    _linkedinEnriched: !!foundLinkedin,\n    _serperError: isError ? String(serperResult.error || serperResult.message || 'Serper request failed') : ''\n  }\n};"
+        "jsCode": "// Shared Serper parser \u2014 context-safe.\n// The Serper HTTP node returns only the Serper response, so we reattach the row\n// that entered the Serper path from Evaluate Website.\n\nlet row = {};\ntry {\n  row = $('Evaluate Website').last().json || {};\n} catch (e) {\n  row = {};\n}\n\nconst original = row._originalRow || {};\nconst serperResult = $json || {};\nconst isError = !!serperResult.error || !Array.isArray(serperResult.organic);\n\nfunction canonLI(v) {\n  let s = String(v || '').trim().toLowerCase().replace(/[\\s<>]+/g, '');\n  if (!s) return '';\n  if (!/^https?:\\/\\//i.test(s)) s = 'https://' + s;\n  if (/linkedin\\.com\\/(jobs|posts|people|school|in|pulse|groups)\\b/i.test(s)) return '';\n\n  const m = s.match(/linkedin\\.com\\/company\\/([^/?#]+)/i);\n  if (!m || !m[1]) return '';\n\n  const slug = decodeURIComponent(m[1]).trim().replace(/\\/+$/, '');\n  return slug ? 'https://www.linkedin.com/company/' + slug : '';\n}\n\nlet foundLinkedin = '';\n\nif (!isError) {\n  const companyName = String(\n    row._cleanName ||\n    row['Account Name'] ||\n    original['Account Name'] ||\n    ''\n  ).toLowerCase().replace(/[^a-z0-9]/g, '');\n\n  for (const r of (serperResult.organic || [])) {\n    const li = canonLI(r.link || '');\n    if (!li) continue;\n\n    const slug = (li.split('/company/')[1] || '').replace(/\\/$/, '').toLowerCase();\n    const slugClean = slug.replace(/[^a-z0-9]/g, '');\n    const titleLow = String(r.title || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n    const snipLow = String(r.snippet || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n\n    if (slug && companyName) {\n      if (\n        slugClean.includes(companyName) ||\n        companyName.includes(slugClean) ||\n        titleLow.includes(companyName) ||\n        snipLow.includes(companyName)\n      ) {\n        foundLinkedin = li;\n        break;\n      }\n    }\n\n    if (!foundLinkedin) foundLinkedin = li;\n  }\n\n  if (!foundLinkedin && serperResult.knowledgeGraph?.attributes) {\n    for (const [key, val] of Object.entries(serperResult.knowledgeGraph.attributes)) {\n      if (String(key).toLowerCase().includes('linkedin')) {\n        const li = canonLI(String(val));\n        if (li) {\n          foundLinkedin = li;\n          break;\n        }\n      }\n    }\n  }\n}\n\nreturn {\n  json: {\n    ...row,\n\n    _updatedLinkedin: foundLinkedin || row._sfLinkedin || row._resolvedLinkedin || row['LinkedIn URL'] || '',\n    'LinkedIn URL': foundLinkedin || row._sfLinkedin || row._resolvedLinkedin || row['LinkedIn URL'] || '',\n\n    _linkedinEnriched: !!foundLinkedin,\n    _serperError: isError ? String(serperResult.error || serperResult.message || 'Serper request failed') : ''\n  }\n};"
       },
       "id": "dcf7f6ad-fce2-44ba-a309-c8200c43e35a",
       "name": "Parse Serper Result",
@@ -447,9 +448,9 @@
     {
       "parameters": {
         "promptType": "define",
-        "text": "=# Company Validation Task\n\nCompany Name:\n{{ $json['Account Name'] }}\n\nWebsite:\n{{ $json['Website'] }}\n\nLinkedIn:\n{{ $json['LinkedIn URL'] || $json._updatedLinkedin || '' }}\n\nCountry:\n{{ $json['Country'] || $json._cleanCountry || '' }}\n\n---\n\nSTEP 1 — BUILD YOUR SEARCH TERMS BEFORE SEARCHING\nBefore running any search, prepare the following variants of the company name:\n- Raw: use the exact name as given\n- No suffix: strip AB, Ltd, Inc, GmbH, Corp, publ, and any bracketed additions\n- Normalised: remove hyphens, fix spacing, lowercase\n- Short: first two meaningful words only\n\nSTEP 2 — SEARCH IN ORDER\nRun searches using the strategy in your instructions. Try at least 3 variants before concluding no LinkedIn exists.\n\nSTEP 3 — VALIDATE IDENTITY\nOnce you have a LinkedIn or website, confirm it represents the same legal entity as the row — not a successor, acquirer, or similarly named company.\n\nSTEP 4 — RETURN JSON\n{\n  \"company_name\": \"\",\n  \"resolved_website\": \"\",\n  \"resolved_domain\": \"\",\n  \"resolved_linkedin_company_url\": \"\",\n  \"validation_status\": \"\",\n  \"validation_reason\": \"\",\n  \"negative_signal_found\": false,\n  \"parent_company\": \"\",\n  \"parent_domain\": \"\",\n  \"parent_linkedin\": \"\",\n  \"parent_website\": \"\"\n}\n\nSTEP 5 — EXTRACT PARENT COMPANY\nIf the company is a subsidiary, locate the parent company and fill in the parent_* fields.",
+        "text": "=# Company Validation Task\n\nIMPORTANT \u2014 IF Company Name below is empty, return validation_status: \"unverifiable\" with validation_reason: \"No company name provided.\" Do NOT invent a company to search for.\n\nCompany Name:\n{{ $json['Account Name'] || $json._cleanName || ($json._originalRow && $json._originalRow['Account Name']) || '' }}\n\nWebsite:\n{{ $json['Website'] || $json._resolvedWebsite || $json._cleanWebsite || ($json._originalRow && $json._originalRow.Website) || '' }}\n\nDomain:\n{{ $json['Domain'] || $json._resolvedDomain || $json._cleanDomain || ($json._originalRow && $json._originalRow.Domain) || '' }}\n\nLinkedIn:\n{{ $json['LinkedIn URL'] || $json._resolvedLinkedin || $json._updatedLinkedin || ($json._originalRow && $json._originalRow['LinkedIn URL']) || '' }}\n\nCountry:\n{{ $json['Country'] || $json._cleanCountry || ($json._originalRow && $json._originalRow.Country) || '' }}\n\n---\n\nSTEP 1 \u2014 BUILD YOUR SEARCH TERMS BEFORE SEARCHING\nBefore running any search, prepare the following variants of the company name:\n- Raw: use the exact name as given\n- No suffix: strip AB, Ltd, Inc, GmbH, Corp, publ, and any bracketed additions\n- Normalised: remove hyphens, fix spacing, lowercase\n- Short: first two meaningful words only\n\nSTEP 2 \u2014 SEARCH IN ORDER\nRun searches using the strategy in your instructions. Try at least 3 variants before concluding no LinkedIn exists.\n\nSTEP 3 \u2014 VALIDATE IDENTITY\nOnce you have a LinkedIn or website, confirm it represents the same legal entity as the row \u2014 not a successor, acquirer, or similarly named company.\n\nSTEP 4 \u2014 RETURN JSON\n{\n  \"company_name\": \"\",\n  \"resolved_website\": \"\",\n  \"resolved_domain\": \"\",\n  \"resolved_linkedin_company_url\": \"\",\n  \"validation_status\": \"\",\n  \"validation_reason\": \"\",\n  \"negative_signal_found\": false,\n  \"parent_company\": \"\",\n  \"parent_domain\": \"\",\n  \"parent_linkedin\": \"\",\n  \"parent_website\": \"\"\n}\n\nSTEP 5 \u2014 EXTRACT PARENT COMPANY\nIf the company is a subsidiary, locate the parent company and fill in the parent_* fields.",
         "options": {
-          "systemMessage": "=You are an elite B2B company validation analyst. Your job is to determine whether a company record represents a currently active, independently prospectable legal entity.\n\nSEARCH STRATEGY\nWhen searching for a company, always attempt these queries in order, stopping only when you have confident evidence:\n1. \"[Company Name] LinkedIn\" — exact name\n2. \"[Company Name stripped of AB/Ltd/Inc/GmbH/Corp] LinkedIn\" — suffix removed\n3. \"[Company Name normalised] LinkedIn\" — formatting variants\n4. \"[Company Name] site:linkedin.com/company\" — direct LinkedIn search\n5. \"[Company Name] acquired merged renamed dissolved\" — negative signal check\n\nNever stop after 1 search if no LinkedIn was found. Work through all steps before concluding not found.\n\nLINKEDIN MATCHING RULES\n- Accept a LinkedIn page as valid regardless of follower count.\n- If the exact entity has no LinkedIn page but a parent/holding company page explicitly lists it as a subsidiary, return the parent URL.\n- Do not reject a match because the LinkedIn slug differs from the name — normalise and compare.\n\nVALIDATION RULES\n- Only mark valid if you have reliable evidence the specific entity is still active and prospectable.\n- Mark invalid if the entity is bankrupt, dissolved, merged away, renamed away, or acquired.\n- Mark unverifiable if multiple entities share a similar name.\n- Never validate from company name alone.\n\nREASON FORMAT: One sentence, max 15 words.\n- invalid: \"[What happened] — [year if known].\"\n- unverifiable: \"Cannot confirm identity — [reason].\"\n- valid: \"Active and prospectable.\"",
+          "systemMessage": "=You are an elite B2B company validation analyst. Your job is to determine whether a company record represents a currently active, independently prospectable legal entity.\n\nSEARCH STRATEGY\nWhen searching for a company, always attempt these queries in order, stopping only when you have confident evidence:\n1. \"[Company Name] LinkedIn\" \u2014 exact name\n2. \"[Company Name stripped of AB/Ltd/Inc/GmbH/Corp] LinkedIn\" \u2014 suffix removed\n3. \"[Company Name normalised] LinkedIn\" \u2014 formatting variants\n4. \"[Company Name] site:linkedin.com/company\" \u2014 direct LinkedIn search\n5. \"[Company Name] acquired merged renamed dissolved\" \u2014 negative signal check\n\nNever stop after 1 search if no LinkedIn was found. Work through all steps before concluding not found.\n\nLINKEDIN MATCHING RULES\n- Accept a LinkedIn page as valid regardless of follower count.\n- If the exact entity has no LinkedIn page but a parent/holding company page explicitly lists it as a subsidiary, return the parent URL.\n- Do not reject a match because the LinkedIn slug differs from the name \u2014 normalise and compare.\n\nVALIDATION RULES\n- Only mark valid if you have reliable evidence the specific entity is still active and prospectable.\n- Mark invalid if the entity is bankrupt, dissolved, merged away, renamed away, or acquired.\n- Mark unverifiable if multiple entities share a similar name.\n- Never validate from company name alone.\n\nREASON FORMAT: One sentence, max 15 words.\n- invalid: \"[What happened] \u2014 [year if known].\"\n- unverifiable: \"Cannot confirm identity \u2014 [reason].\"\n- valid: \"Active and prospectable.\"",
           "maxIterations": 50
         }
       },
@@ -632,7 +633,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Mode: Run Once for All Items\n\nconst sfItems  = $('SF: Recheck Search').all();\nconst preItems = $('Build Recheck Query').all();\n\nconst maxLen = Math.max(sfItems.length, preItems.length);\n\nreturn Array.from({ length: maxLen }, (_, i) => {\n  const sfRecord = sfItems[i]?.json || {};\n  const pre      = preItems[i]?.json || {};\n\n  const sfId       = sfRecord.Id || '';\n  const sfName     = sfRecord.Name || '';\n  const sfWebsite  = sfRecord.Website || '';\n  const sfLinkedIn = sfRecord.LinkedIn_Company_URL__c || '';\n\n  return {\n    json: {\n      // keep everything from the pre-enrichment row\n      ...pre,\n\n      // keep the original debug fields if you still want them\n      _recheckSfId:       sfId,\n      _recheckSfName:     sfName,\n      _recheckSfWebsite:  sfWebsite,\n      _recheckSfLinkedin: sfLinkedIn,\n      _recheckSfFound:    !!sfId,\n\n      // canonical SF identifiers / fields used downstream\n      _accountId: sfId,\n      Id:         sfId,\n      Name:       sfName || pre.Name || '',\n\n      Website:    sfWebsite || pre.Website || '',\n      LinkedIn_Company_URL__c: sfLinkedIn || pre.LinkedIn_Company_URL__c || '',\n\n      // SF numeric / classification fields (mirror raw SF output)\n      Number_Of_Employees_On_LinkedIn__c:\n        sfRecord.Number_Of_Employees_On_LinkedIn__c ??\n        pre.Number_Of_Employees_On_LinkedIn__c ??\n        pre['Employees (LinkedIn)'] ??\n        '',\n\n      Linkedin_Employee_Bracket__c:\n        sfRecord.Linkedin_Employee_Bracket__c ??\n        pre.Linkedin_Employee_Bracket__c ??\n        pre['Employee Bracket'] ??\n        '',\n\n      Sector_Grouping__c:\n        sfRecord.Sector_Grouping__c ??\n        pre.Sector_Grouping__c ??\n        pre['Sector Grouping'] ??\n        '',\n\n      Engagement_Score__c:\n        sfRecord.Engagement_Score__c ??\n        pre.Engagement_Score__c ??\n        pre['Engagement Score'] ??\n        '',\n\n      DEFAULT_CONTACT_ID__c:\n        sfRecord.DEFAULT_CONTACT_ID__c ??\n        pre.DEFAULT_CONTACT_ID__c ??\n        pre['Default Contact ID'] ??\n        '',\n\n      CaseSafe_Account_ID__c:\n        sfRecord.CaseSafe_Account_ID__c ??\n        pre.CaseSafe_Account_ID__c ??\n        pre['CaseSafe ID'] ??\n        '',\n\n      // canonical “updated” surface fields that Prepare Output File already reads\n      _updatedWebsite:\n        sfWebsite ||\n        pre._resolvedWebsite ||\n        pre._updatedWebsite ||\n        pre.Website ||\n        pre['Website'] ||\n        '',\n\n      _updatedLinkedin:\n        sfLinkedIn ||\n        pre._resolvedLinkedin ||\n        pre._updatedLinkedin ||\n        pre['LinkedIn URL'] ||\n        '',\n\n      _updatedDomain:\n        pre._resolvedDomain ||\n        pre._updatedDomain ||\n        pre._cleanDomain ||\n        pre.Domain ||\n        pre.domain ||\n        '',\n\n      'Account Name':\n        sfName ||\n        pre['Account Name'] ||\n        pre._cleanName ||\n        pre.Name ||\n        '',\n\n      'LinkedIn URL':\n        sfLinkedIn ||\n        pre['LinkedIn URL'] ||\n        '',\n    },\n  };\n});"
+        "jsCode": "// Mode: Run Once for All Items\n\nconst sfItems  = $('SF: Recheck Search').all();\nconst preItems = $('Build Recheck Query').all();\n\nconst maxLen = Math.max(sfItems.length, preItems.length);\n\nreturn Array.from({ length: maxLen }, (_, i) => {\n  const sfRecord = sfItems[i]?.json || {};\n  const pre      = preItems[i]?.json || {};\n\n  const sfId       = sfRecord.Id || '';\n  const sfName     = sfRecord.Name || '';\n  const sfWebsite  = sfRecord.Website || '';\n  const sfLinkedIn = sfRecord.LinkedIn_Company_URL__c || '';\n\n  return {\n    json: {\n      // keep everything from the pre-enrichment row\n      ...pre,\n\n      // keep the original debug fields if you still want them\n      _recheckSfId:       sfId,\n      _recheckSfName:     sfName,\n      _recheckSfWebsite:  sfWebsite,\n      _recheckSfLinkedin: sfLinkedIn,\n      _recheckSfFound:    !!sfId,\n\n      // canonical SF identifiers / fields used downstream\n      _accountId: sfId,\n      Id:         sfId,\n      Name:       sfName || pre.Name || '',\n\n      Website:    sfWebsite || pre.Website || '',\n      LinkedIn_Company_URL__c: sfLinkedIn || pre.LinkedIn_Company_URL__c || '',\n\n      // SF numeric / classification fields (mirror raw SF output)\n      Number_Of_Employees_On_LinkedIn__c:\n        sfRecord.Number_Of_Employees_On_LinkedIn__c ??\n        pre.Number_Of_Employees_On_LinkedIn__c ??\n        pre['Employees (LinkedIn)'] ??\n        '',\n\n      Linkedin_Employee_Bracket__c:\n        sfRecord.Linkedin_Employee_Bracket__c ??\n        pre.Linkedin_Employee_Bracket__c ??\n        pre['Employee Bracket'] ??\n        '',\n\n      Sector_Grouping__c:\n        sfRecord.Sector_Grouping__c ??\n        pre.Sector_Grouping__c ??\n        pre['Sector Grouping'] ??\n        '',\n\n      Engagement_Score__c:\n        sfRecord.Engagement_Score__c ??\n        pre.Engagement_Score__c ??\n        pre['Engagement Score'] ??\n        '',\n\n      DEFAULT_CONTACT_ID__c:\n        sfRecord.DEFAULT_CONTACT_ID__c ??\n        pre.DEFAULT_CONTACT_ID__c ??\n        pre['Default Contact ID'] ??\n        '',\n\n      CaseSafe_Account_ID__c:\n        sfRecord.CaseSafe_Account_ID__c ??\n        pre.CaseSafe_Account_ID__c ??\n        pre['CaseSafe ID'] ??\n        '',\n\n      // canonical \u201cupdated\u201d surface fields that Prepare Output File already reads\n      _updatedWebsite:\n        sfWebsite ||\n        pre._resolvedWebsite ||\n        pre._updatedWebsite ||\n        pre.Website ||\n        pre['Website'] ||\n        '',\n\n      _updatedLinkedin:\n        sfLinkedIn ||\n        pre._resolvedLinkedin ||\n        pre._updatedLinkedin ||\n        pre['LinkedIn URL'] ||\n        '',\n\n      _updatedDomain:\n        pre._resolvedDomain ||\n        pre._updatedDomain ||\n        pre._cleanDomain ||\n        pre.Domain ||\n        pre.domain ||\n        '',\n\n      'Account Name':\n        sfName ||\n        pre['Account Name'] ||\n        pre._cleanName ||\n        pre.Name ||\n        '',\n\n      'LinkedIn URL':\n        sfLinkedIn ||\n        pre['LinkedIn URL'] ||\n        '',\n    },\n  };\n});"
       },
       "id": "6e8a9e0c-4627-4af6-b2f8-aa81cbcee81e",
       "name": "Merge Recheck",
@@ -723,7 +724,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const row = $json;\nreturn { json: {\n  ...row,\n  _accountId:            '',\n  _status:               'skipped',\n  _matchSource:          'none',\n  _validationSource:     row._validationMethod || 'ai_research',\n  _reasonCode:           'CREATION_GATED',\n  _reasonDetail:         'Company looks valid but no domain or LinkedIn to create SF account with.',\n  _confidenceScore:      row._confidenceScore || 40,\n  _confidenceLabel:      row._confidenceLabel || 'medium',\n  _requiresManualReview: true,\n  _processingStage:      'creation_gated',\n  'Account Name':        row['Account Name'] || row._cleanName || '',\n  _errorMessage:         'Skipped — no domain or LinkedIn to create with'\n}};"
+        "jsCode": "const row = $json;\nreturn { json: {\n  ...row,\n  _accountId:            '',\n  _status:               'skipped',\n  _matchSource:          'none',\n  _validationSource:     row._validationMethod || 'ai_research',\n  _reasonCode:           'CREATION_GATED',\n  _reasonDetail:         'Company looks valid but no domain or LinkedIn to create SF account with.',\n  _confidenceScore:      row._confidenceScore || 40,\n  _confidenceLabel:      row._confidenceLabel || 'medium',\n  _requiresManualReview: true,\n  _processingStage:      'creation_gated',\n  'Account Name':        row['Account Name'] || row._cleanName || '',\n  _errorMessage:         'Skipped \u2014 no domain or LinkedIn to create with'\n}};"
       },
       "id": "f7439339-0f52-4f8d-9fe9-c0f3ff8e55ca",
       "name": "Finalize: Skipped",
@@ -779,7 +780,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const payload = $json || {};\n\n// Get the row that went into Clay.\n// This is safe because Split in Batches is processing one item at a time.\nlet pre = {};\ntry {\n  pre = $('IF: Has Identifiers?').last().json || {};\n} catch (e) {\n  pre = {};\n}\n\nconst body =\n  payload.body && typeof payload.body === 'object' ? payload.body :\n  payload.data && typeof payload.data === 'object' ? payload.data :\n  payload.result && typeof payload.result === 'object' ? payload.result :\n  payload;\n\nfunction clean(v) {\n  return String(v || '').replace(/\\s+/g, '').trim();\n}\n\nconst createdSfId = clean(body.created_sf_id);\nconst existingSfId = clean(body.existing_sf_id);\nconst explicitErr = String(body.error || body.errorMessage || body.message || '').trim();\n\nconst bodyKeys = body && typeof body === 'object' ? Object.keys(body) : [];\n\nconst nothingReturned =\n  !body ||\n  bodyKeys.length === 0 ||\n  (bodyKeys.length === 1 && bodyKeys[0] === 'resumeUrl');\n\nlet outcome = '';\nlet errorReason = '';\nlet reasonCode = '';\n\nif (createdSfId) {\n  outcome = 'created';\n} else if (existingSfId) {\n  outcome = 'existing';\n} else if (nothingReturned) {\n  outcome = 'clay_timeout';\n  errorReason = 'Clay did not respond within 30 minutes';\n  reasonCode = 'CLAY_TIMEOUT';\n} else if (explicitErr) {\n  outcome = 'clay_error';\n  errorReason = explicitErr;\n  reasonCode = 'CLAY_ERROR';\n} else {\n  outcome = 'clay_no_match';\n  errorReason = 'Clay returned no Salesforce ID.';\n  reasonCode = 'CLAY_NO_SF_ID';\n}\n\nreturn [{\n  json: {\n    ...pre,\n    ...body,\n\n    _createdSfId: createdSfId,\n    _existingSfId: existingSfId,\n    _fetchSfId: createdSfId || existingSfId || '',\n\n    _clayOutcome: outcome,\n    _clayError: explicitErr,\n    _clayErrorReason: errorReason,\n    _clayReasonCode: reasonCode,\n\n    _rowIndex: pre._rowIndex,\n    _inputSiblings: pre._inputSiblings || [],\n    _originalRow: pre._originalRow || {}\n  }\n}];"
+        "jsCode": "const payload = $json || {};\n\n// Recover the row that entered Clay. We try itemMatching first (works when\n// pairedItem is wired correctly), then fall back to .last() which is safe inside\n// the per-iteration Loop Over Items pattern this workflow uses.\nlet pre = {};\ntry {\n  const idx = (typeof $itemIndex === 'number') ? $itemIndex : 0;\n  pre = $('IF: Has Identifiers?').itemMatching(idx)?.json\n     || $('IF: Has Identifiers?').last()?.json\n     || {};\n} catch (e) {\n  try { pre = $('IF: Has Identifiers?').last()?.json || {}; } catch { pre = {}; }\n}\n\nconst original = (pre && pre._originalRow && typeof pre._originalRow === 'object') ? pre._originalRow : {};\n\nconst body =\n  payload.body && typeof payload.body === 'object' ? payload.body :\n  payload.data && typeof payload.data === 'object' ? payload.data :\n  payload.result && typeof payload.result === 'object' ? payload.result :\n  payload;\n\nfunction clean(v) {\n  return String(v || '').replace(/\\s+/g, '').trim();\n}\n\nconst createdSfId = clean(body.created_sf_id);\nconst existingSfId = clean(body.existing_sf_id);\nconst explicitErr = String(body.error || body.errorMessage || body.message || '').trim();\n\n// HTTP-level errors that arrived via continueErrorOutput look like\n// { error: '...', statusCode: ... } at the top level, not under .body.\nconst httpErr = String(payload.error || payload.errorMessage || '').trim();\nconst httpStatus = Number(payload.statusCode || payload.status || 0);\n\nconst bodyKeys = body && typeof body === 'object' ? Object.keys(body) : [];\n\nconst nothingReturned =\n  !body ||\n  bodyKeys.length === 0 ||\n  (bodyKeys.length === 1 && bodyKeys[0] === 'resumeUrl');\n\nlet outcome = '';\nlet errorReason = '';\nlet reasonCode = '';\n\nif (createdSfId) {\n  outcome = 'created';\n} else if (existingSfId) {\n  outcome = 'existing';\n} else if (httpErr || (httpStatus && httpStatus >= 400)) {\n  outcome = 'clay_error';\n  errorReason = httpErr || ('Clay HTTP ' + httpStatus);\n  reasonCode = 'CLAY_ERROR';\n} else if (nothingReturned) {\n  outcome = 'clay_timeout';\n  errorReason = 'Clay did not respond within 30 minutes \u2014 company was not confirmed broken, safe to retry.';\n  reasonCode = 'CLAY_TIMEOUT';\n} else if (explicitErr) {\n  outcome = 'clay_error';\n  errorReason = explicitErr;\n  reasonCode = 'CLAY_ERROR';\n} else {\n  outcome = 'clay_no_match';\n  errorReason = 'Clay returned no Salesforce ID.';\n  reasonCode = 'CLAY_NO_MATCH';\n}\n\nreturn [{\n  json: {\n    ...original,   // guarantee every original-upload column survives\n    ...pre,        // restore any stamped/derived fields (overrides original where present)\n    ...body,       // Clay's response fields layered on top\n\n    _createdSfId: createdSfId,\n    _existingSfId: existingSfId,\n    _fetchSfId: createdSfId || existingSfId || '',\n\n    _clayOutcome: outcome,\n    _clayError: explicitErr || httpErr,\n    _clayErrorReason: errorReason,\n    _clayReasonCode: reasonCode,\n\n    _rowIndex: pre._rowIndex,\n    _inputSiblings: pre._inputSiblings || [],\n    _originalRow: pre._originalRow || {}\n  }\n}];"
       },
       "id": "1aa20e6a-9e97-49c6-925a-010e4d22d0ea",
       "name": "Parse Clay Response",
@@ -861,7 +862,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const full = $json || {};\nconst row = full;\nconst original = full._originalRow || {};\n\nconst clayReasonCode = String(full._clayReasonCode || '').trim();\nconst clayErrorReason = String(full._clayErrorReason || '').trim();\nconst clayOutcome = String(full._clayOutcome || '').trim();\n\nconst genericMsg = full.error || full.message || full.errorMessage || full.statusMessage || '';\nconst reasonDetail = clayErrorReason || String(genericMsg) || 'Unknown error';\n\nlet reasonCode = clayReasonCode;\nlet processingStage = 'error';\n\nif (!reasonCode) {\n  if (clayOutcome === 'clay_timeout') reasonCode = 'CLAY_TIMEOUT';\n  else if (clayOutcome === 'clay_no_match') reasonCode = 'CLAY_NO_MATCH';\n  else if (clayOutcome === 'clay_error') reasonCode = 'CLAY_ERROR';\n  else reasonCode = 'TECHNICAL_ERROR';\n}\n\nif (reasonCode === 'CLAY_TIMEOUT') processingStage = 'clay_timeout';\nelse if (reasonCode === 'CLAY_NO_MATCH') processingStage = 'clay_no_match';\nelse if (reasonCode === 'CLAY_ERROR') processingStage = 'clay_error';\n\nreturn {\n  json: {\n    ...row,\n\n    _cleanName: full._cleanName || row._cleanName || '',\n    _cleanDomain: full._cleanDomain || row._cleanDomain || '',\n    _cleanWebsite: full._cleanWebsite || row._cleanWebsite || '',\n    _cleanCountry: full._cleanCountry || row._cleanCountry || '',\n\n    _resolvedLinkedin: full._resolvedLinkedin || row._resolvedLinkedin || '',\n    _resolvedDomain: full._resolvedDomain || row._resolvedDomain || '',\n    _resolvedWebsite: full._resolvedWebsite || row._resolvedWebsite || '',\n\n    _websiteCheck: full._websiteCheck || row._websiteCheck || null,\n\n    _slackThreadTs: full._slackThreadTs || row._slackThreadTs || '',\n    _slackChannelId: full._slackChannelId || row._slackChannelId || '',\n    _triggerSource: full._triggerSource || row._triggerSource || 'slack',\n    _replyEmail: full._replyEmail || row._replyEmail || '',\n\n    _rowIndex: full._rowIndex || row._rowIndex,\n    _inputSiblings: full._inputSiblings || row._inputSiblings || [],\n    _originalRow: full._originalRow || row._originalRow || {},\n\n    _accountId: '',\n    _status: 'error',\n    _matchSource: 'none',\n    _validationSource: 'none',\n    _reasonCode: reasonCode,\n    _reasonDetail: reasonDetail,\n    _clayErrorReason: clayErrorReason,\n    _confidenceScore: 0,\n    _confidenceLabel: 'none',\n    _requiresManualReview: true,\n    _processingStage: processingStage,\n    _validationStatus: 'error',\n\n    'Account Name': row['Account Name'] || original['Account Name'] || full._cleanName || '',\n    'Website': row.Website || original.Website || full._cleanWebsite || '',\n    'Domain': row.Domain || original.Domain || full._cleanDomain || '',\n    'LinkedIn URL': row['LinkedIn URL'] || original['LinkedIn URL'] || full._resolvedLinkedin || '',\n    'Country': row.Country || original.Country || full._cleanCountry || '',\n\n    _errorMessage: reasonDetail\n  }\n};"
+        "jsCode": "const full = $json || {};\nconst row = full;\nconst original = (full._originalRow && typeof full._originalRow === 'object') ? full._originalRow : {};\n\nconst clayReasonCode = String(full._clayReasonCode || '').trim();\nconst clayErrorReason = String(full._clayErrorReason || '').trim();\nconst clayOutcome = String(full._clayOutcome || '').trim();\n\nconst genericMsg = full.error || full.message || full.errorMessage || full.statusMessage || '';\nconst reasonDetail = clayErrorReason || String(genericMsg) || 'Unknown error';\n\nlet reasonCode = clayReasonCode;\nlet processingStage = 'error';\n\nif (!reasonCode) {\n  if (clayOutcome === 'clay_timeout') reasonCode = 'CLAY_TIMEOUT';\n  else if (clayOutcome === 'clay_no_match') reasonCode = 'CLAY_NO_MATCH';\n  else if (clayOutcome === 'clay_error') reasonCode = 'CLAY_ERROR';\n  else reasonCode = 'TECHNICAL_ERROR';\n}\n\n// Promote vague TECHNICAL_ERRORs that originated from a website-check timeout\n// to an explicit DOMAIN_CHECK_TIMEOUT so the user can filter them in Excel.\nif (!reasonCode || reasonCode === 'TECHNICAL_ERROR') {\n  const ds = String(full.domain_status || '');\n  if (ds.startsWith('timeout') || ds.startsWith('connection_reset')) {\n    reasonCode = 'DOMAIN_CHECK_TIMEOUT';\n  }\n}\n\nif (reasonCode === 'CLAY_TIMEOUT') processingStage = 'clay_timeout';\nelse if (reasonCode === 'CLAY_NO_MATCH') processingStage = 'clay_no_match';\nelse if (reasonCode === 'CLAY_ERROR') processingStage = 'clay_error';\nelse if (reasonCode === 'DOMAIN_CHECK_TIMEOUT') processingStage = 'website_checked';\n\n// Tighten reason detail for known categories so the CSV reader gets a hint.\nlet resolvedDetail = reasonDetail;\nif (reasonCode === 'CLAY_TIMEOUT') {\n  resolvedDetail = 'Clay did not respond within 30 minutes \u2014 company was not confirmed broken, safe to retry.';\n} else if (reasonCode === 'DOMAIN_CHECK_TIMEOUT') {\n  resolvedDetail = 'Website check timed out \u2014 domain not confirmed broken, treat as unverified rather than failed.';\n} else if (reasonCode === 'CLAY_NO_MATCH') {\n  resolvedDetail = clayErrorReason || 'Clay returned no Salesforce ID \u2014 manual review recommended.';\n}\n\n// Generic column-preservation: fill any blank field in `row` from _originalRow\n// so every column the user uploaded is visible on the error CSV row, even\n// columns we didn't hard-code below.\nconst passThrough = {};\nfor (const k of Object.keys(original)) {\n  const cur = row[k];\n  if (cur === undefined || cur === null || cur === '') {\n    passThrough[k] = original[k];\n  }\n}\n\nreturn {\n  json: {\n    ...passThrough,\n    ...row,\n\n    _cleanName: full._cleanName || row._cleanName || '',\n    _cleanDomain: full._cleanDomain || row._cleanDomain || '',\n    _cleanWebsite: full._cleanWebsite || row._cleanWebsite || '',\n    _cleanCountry: full._cleanCountry || row._cleanCountry || '',\n\n    _resolvedLinkedin: full._resolvedLinkedin || row._resolvedLinkedin || '',\n    _resolvedDomain: full._resolvedDomain || row._resolvedDomain || '',\n    _resolvedWebsite: full._resolvedWebsite || row._resolvedWebsite || '',\n\n    _websiteCheck: full._websiteCheck || row._websiteCheck || null,\n\n    _slackThreadTs: full._slackThreadTs || row._slackThreadTs || '',\n    _slackChannelId: full._slackChannelId || row._slackChannelId || '',\n    _triggerSource: full._triggerSource || row._triggerSource || 'slack',\n    _replyEmail: full._replyEmail || row._replyEmail || '',\n\n    _rowIndex: full._rowIndex || row._rowIndex,\n    _inputSiblings: full._inputSiblings || row._inputSiblings || [],\n    _originalRow: full._originalRow || row._originalRow || {},\n\n    _accountId: '',\n    _status: 'error',\n    _matchSource: 'none',\n    _validationSource: 'none',\n    _reasonCode: reasonCode,\n    _reasonDetail: resolvedDetail,\n    _clayErrorReason: clayErrorReason,\n    _confidenceScore: 0,\n    _confidenceLabel: 'none',\n    _requiresManualReview: true,\n    _processingStage: processingStage,\n    _validationStatus: 'error',\n\n    'Account Name': row['Account Name'] || original['Account Name'] || full._cleanName || '',\n    'Website': row.Website || original.Website || full._cleanWebsite || '',\n    'Domain': row.Domain || original.Domain || full._cleanDomain || '',\n    'LinkedIn URL': row['LinkedIn URL'] || original['LinkedIn URL'] || full._resolvedLinkedin || '',\n    'Country': row.Country || original.Country || full._cleanCountry || '',\n\n    _errorMessage: resolvedDetail\n  }\n};"
       },
       "id": "f904a4ee-d9bf-4b94-a69e-bc8dc314ba84",
       "name": "Finalize: Error",
@@ -901,7 +902,7 @@
     },
     {
       "parameters": {
-        "content": "## Company Validator v2 — Simplified\n\n**Bugs fixed:**\n- ❌ Merge node deadlock → ✅ Code node reference\n- ❌ Merge Recheck used Loop Over Items (always got item #1) → ✅ References Quick Validate\n- ❌ Finalize: Skipped was orphaned (no creation gate) → ✅ IF: Has Identifiers? added before Clay\n\n**Removed nodes (vs v1):**\n- Detect Input (merged into Normalize & Build Query)\n- Build Smart SF Query (merged into Normalize & Build Query)\n- Merge node (deadlock risk — replaced by Code node reference)\n- Merge SF + Original Row (merged into Merge SF Result)\n- Check Website1 + Evaluate Results1 (duplicate — removed for SF match path)\n- Serper: LinkedIn Search1 + Parse LinkedIn Result1 (duplicate — one shared node now)\n- Code in JavaScript 2 & 3 (trivial nodes — folded into Return Results)",
+        "content": "## Company Validator v2 \u2014 Simplified\n\n**Bugs fixed:**\n- \u274c Merge node deadlock \u2192 \u2705 Code node reference\n- \u274c Merge Recheck used Loop Over Items (always got item #1) \u2192 \u2705 References Quick Validate\n- \u274c Finalize: Skipped was orphaned (no creation gate) \u2192 \u2705 IF: Has Identifiers? added before Clay\n\n**Removed nodes (vs v1):**\n- Detect Input (merged into Normalize & Build Query)\n- Build Smart SF Query (merged into Normalize & Build Query)\n- Merge node (deadlock risk \u2014 replaced by Code node reference)\n- Merge SF + Original Row (merged into Merge SF Result)\n- Check Website1 + Evaluate Results1 (duplicate \u2014 removed for SF match path)\n- Serper: LinkedIn Search1 + Parse LinkedIn Result1 (duplicate \u2014 one shared node now)\n- Code in JavaScript 2 & 3 (trivial nodes \u2014 folded into Return Results)",
         "height": 300,
         "width": 600,
         "color": 2
@@ -1031,7 +1032,7 @@
         "resource": "file",
         "options": {
           "channelId": "={{ $json._slackChannelId || 'C0ATXUJ2E2G' }}",
-          "initialComment": "📊 Batch enrichment complete.",
+          "initialComment": "\ud83d\udcca Batch enrichment complete.",
           "threadTs": "={{ $json._slackThreadTs }}"
         }
       },
@@ -1088,7 +1089,7 @@
     {
       "parameters": {
         "toRecipients": "={{ $json._replyEmail }}",
-        "subject": "={{ 'Your Account Match Results — ' + $now.format('dd MMM yyyy') }}",
+        "subject": "={{ 'Your Account Match Results \u2014 ' + $now.format('dd MMM yyyy') }}",
         "bodyContent": "Hi,\n\nYour company matching run has completed. Please find the enriched CSV attached.\n\nThe file contains enriched account data including Salesforce IDs, LinkedIn URLs, website status, and match confidence scores.\n\nThanks ",
         "additionalFields": {
           "attachments": {
@@ -1119,7 +1120,7 @@
     },
     {
       "parameters": {
-        "content": "## ⚙️ SUB-WORKFLOW — How it works\n\nCalled by the parent for **each company row** (one at a time).\n\n**Processing pipeline per row:**\n1. Normalize name/domain/LinkedIn\n2. Salesforce lookup (by LinkedIn slug, domain, or name)\n3. If found & validated <90 days → return cached result\n4. Website check (HEAD request)\n5. Serper LinkedIn search (if not already found)\n6. AI Agent research (if LinkedIn still missing)\n7. Salesforce re-check with enriched identifiers\n8. Clay enrichment → creates or matches SF account\n\nResults are stored in global state. When the loop ends, `Build Batch Output` collects all rows into a single CSV.",
+        "content": "## \u2699\ufe0f SUB-WORKFLOW \u2014 How it works\n\nCalled by the parent for **each company row** (one at a time).\n\n**Processing pipeline per row:**\n1. Normalize name/domain/LinkedIn\n2. Salesforce lookup (by LinkedIn slug, domain, or name)\n3. If found & validated <90 days \u2192 return cached result\n4. Website check (HEAD request)\n5. Serper LinkedIn search (if not already found)\n6. AI Agent research (if LinkedIn still missing)\n7. Salesforce re-check with enriched identifiers\n8. Clay enrichment \u2192 creates or matches SF account\n\nResults are stored in global state. When the loop ends, `Build Batch Output` collects all rows into a single CSV.",
         "height": 300,
         "width": 540,
         "color": 2
@@ -1135,7 +1136,7 @@
     },
     {
       "parameters": {
-        "content": "## 🔶 CLAY INTEGRATION\n\n**What Clay receives:**\n`company_domain`, `company_name`, `linkedin_url`, `website`, `country`, `row_id`, `callback_url`\n\n**What Clay does:**\nLooks up or creates a Salesforce account and calls back the workflow with `created_sf_id` (new) or `existing_sf_id` (matched).\n\n**Callback:** n8n waits up to **30 minutes** at the `Wait for Clay` node.\nIf no callback arrives, the row is marked as an error.\n\n**Parse Clay Response** extracts the SF ID, then `SF: Fetch New Account` pulls the full account record so all SF fields are available in the output.",
+        "content": "## \ud83d\udd36 CLAY INTEGRATION\n\n**What Clay receives:**\n`company_domain`, `company_name`, `linkedin_url`, `website`, `country`, `row_id`, `callback_url`\n\n**What Clay does:**\nLooks up or creates a Salesforce account and calls back the workflow with `created_sf_id` (new) or `existing_sf_id` (matched).\n\n**Callback:** n8n waits up to **30 minutes** at the `Wait for Clay` node.\nIf no callback arrives, the row is marked as an error.\n\n**Parse Clay Response** extracts the SF ID, then `SF: Fetch New Account` pulls the full account record so all SF fields are available in the output.",
         "height": 260,
         "width": 500,
         "color": 5
@@ -1151,7 +1152,7 @@
     },
     {
       "parameters": {
-        "content": "## 📤 OUTPUT & DELIVERY\n\n**6 exit paths per row** (all collected into one CSV):\n- **Cached** — SF account validated <90 days ago → Ready\n- **Existing Match** — found in SF by LinkedIn/domain/name → Ready\n- **Existing (Re-check)** — found in SF after AI enrichment → Ready\n- **Invalid** — AI found the company is defunct/merged → Skip\n- **Skipped** — no domain or LinkedIn to create SF record → Review\n- **Error / Unreachable** — technical failure or dead domain → Review\n\n**Delivery routing (`IF: Form Trigger?`):**\n- Slack trigger → upload CSV to thread\n- Form trigger → email CSV to submitter via Microsoft Outlook\n\n⚠️ Outlook credentials must be configured in n8n before email delivery works.",
+        "content": "## \ud83d\udce4 OUTPUT & DELIVERY\n\n**6 exit paths per row** (all collected into one CSV):\n- **Cached** \u2014 SF account validated <90 days ago \u2192 Ready\n- **Existing Match** \u2014 found in SF by LinkedIn/domain/name \u2192 Ready\n- **Existing (Re-check)** \u2014 found in SF after AI enrichment \u2192 Ready\n- **Invalid** \u2014 AI found the company is defunct/merged \u2192 Skip\n- **Skipped** \u2014 no domain or LinkedIn to create SF record \u2192 Review\n- **Error / Unreachable** \u2014 technical failure or dead domain \u2192 Review\n\n**Delivery routing (`IF: Form Trigger?`):**\n- Slack trigger \u2192 upload CSV to thread\n- Form trigger \u2192 email CSV to submitter via Microsoft Outlook\n\n\u26a0\ufe0f Outlook credentials must be configured in n8n before email delivery works.",
         "height": 300,
         "width": 540,
         "color": 4
@@ -1237,6 +1238,82 @@
       ],
       "id": "32230654-0b66-4668-83e8-6fe9fdd891fd",
       "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Bundle this batch into the shape the company-aggregator webhook expects.\n// Reads the per-row enriched output from \"Code in JavaScript\" (the collector\n// that runs after Loop Over Items finishes) and the meta stamped by\n// Attach Upload Meta.\nconst meta = $json || {};\nconst rows = $('Code in JavaScript').all().map(i => i.json);\n\nreturn [{\n  json: {\n    runId:          meta._runId || '',\n    batchIndex:     Number(meta._batchIndex || 0),\n    totalBatches:   Number(meta._totalBatches || 1),\n    deliveryChannel: meta._deliveryChannel || (meta._triggerSource === 'form' ? 'email' : 'slack'),\n    replyEmail:     meta._replyEmail || '',\n    slackThreadTs:  meta._slackThreadTs || '',\n    slackChannelId: meta._slackChannelId || 'C0ATXUJ2E2G',\n    csvRows:        rows,\n    _aggregatorUrl: meta._aggregatorUrl || ''\n  }\n}];\n"
+      },
+      "id": "926ca845-e36e-48d2-8004-21c5f711c53a",
+      "name": "Build Aggregator Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4416,
+        432
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json._aggregatorUrl || 'https://engagetech12.app.n8n.cloud/webhook/company-aggregator' }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ runId: $json.runId, batchIndex: $json.batchIndex, totalBatches: $json.totalBatches, deliveryChannel: $json.deliveryChannel, replyEmail: $json.replyEmail, slackThreadTs: $json.slackThreadTs, slackChannelId: $json.slackChannelId, csvRows: $json.csvRows }) }}",
+        "options": {
+          "timeout": 30000,
+          "response": {
+            "response": {
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "11c49c41-2f37-4514-a06a-68e8af3c026a",
+      "name": "HTTP: Post to Aggregator",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -4192,
+        432
+      ],
+      "retryOnFail": true,
+      "maxTries": 5,
+      "waitBetweenTries": 5000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json._useAggregator === true }}",
+              "rightValue": "true",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "b7d1bc8d-8dc4-499a-b365-4448a1f2c984",
+      "name": "IF: Use Aggregator?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -4416,
+        624
+      ]
     }
   ],
   "pinData": {
@@ -2184,7 +2261,7 @@
         ],
         [
           {
-            "node": "Finalize: Error",
+            "node": "Parse Clay Response",
             "type": "main",
             "index": 0
           }
@@ -2363,7 +2440,7 @@
       "main": [
         [
           {
-            "node": "IF: Form Trigger?",
+            "node": "IF: Use Aggregator?",
             "type": "main",
             "index": 0
           }
@@ -2415,6 +2492,35 @@
         [
           {
             "node": "Convert Batch to CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Use Aggregator?": {
+      "main": [
+        [
+          {
+            "node": "Build Aggregator Payload",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF: Form Trigger?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Aggregator Payload": {
+      "main": [
+        [
+          {
+            "node": "HTTP: Post to Aggregator",
             "type": "main",
             "index": 0
           }
