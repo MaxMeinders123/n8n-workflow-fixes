@@ -1,0 +1,2287 @@
+{
+  "name": "mother workflow kind of working final",
+  "nodes": [
+    {
+      "parameters": {
+        "trigger": [
+          "message",
+          "file_share",
+          "reaction_added"
+        ],
+        "channelId": {
+          "__rl": true,
+          "value": "https://app.slack.com/client/T8B5VBUDQ/C0ATXUJ2E2G",
+          "mode": "url"
+        },
+        "options": {
+          "userIds": [
+            "U0ASE69M9UN"
+          ]
+        }
+      },
+      "id": "ae3022ff-9ba3-4da5-ade6-2aa0b5dd2ef3",
+      "name": "Slack Trigger",
+      "type": "n8n-nodes-base.slackTrigger",
+      "typeVersion": 1,
+      "position": [
+        -6224,
+        -832
+      ],
+      "webhookId": "f82f4549-1467-4741-befb-fc20d2bbd8d9",
+      "alwaysOutputData": true,
+      "credentials": {
+        "slackApi": {
+          "id": "gHVA0LYQyhe0Egza",
+          "name": "slack Auto Profile  Builder"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst ev = item.json;\n\nif (ev.bot_id || ev.subtype === 'bot_message') return [];\n\nconst files = ev.files || [];\nconst text = (ev.text || '').replace(/<@[^>]+>/g, '').trim();\n\n// Allow pure-number and 'all' replies through from threads (count replies for Lusha pagination)\nconst isCountReply = /^\\d+$/.test(text) || text.toLowerCase() === 'all';\nif (ev.thread_ts && ev.thread_ts !== ev.ts && !isCountReply) return [];\n\nfunction parseRange(v = '') {\n  const s = String(v).trim();\n  const m = s.match(/(\\d[\\d,.]*)\\s*[\\-\\u2013]+\\s*(\\d[\\d,.]*)/);\n  if (!m) return { min: null, max: null };\n\n  const toNum = x => Number(String(x).replace(/[^\\d.]/g, ''));\n  return { min: toNum(m[1]), max: toNum(m[2]) };\n}\n\nfunction parseList(v = '') {\n  return String(v).split(',').map(x => x.trim()).filter(Boolean);\n}\n\nlet criteria = null;\n\nif (text.startsWith('{') && text.endsWith('}')) {\n  try {\n    criteria = JSON.parse(text);\n  } catch {}\n}\n\nif (!criteria && text) {\n  const obj = {};\n\n  for (const part of text.split(/\\n|;/).map(x => x.trim()).filter(Boolean)) {\n    const m = part.match(/^([^:]+):\\s*(.+)$/);\n    if (!m) continue;\n\n    const key = m[1].trim().toLowerCase();\n    const val = m[2].trim();\n\n    if (['sector', 'sectors'].includes(key)) obj.sectors = parseList(val);\n    else if (['sector grouping', 'sector_grouping'].includes(key)) obj.sectorGrouping = parseList(val);\n    else if (['primary market sector', 'primary_market_sector'].includes(key)) obj.primaryMarketSector = parseList(val);\n    else if (['market sector', 'market_sector'].includes(key)) obj.marketSector = parseList(val);\n    else if (['location', 'locations', 'country', 'countries'].includes(key)) obj.locations = parseList(val);\n    else if (['city', 'cities'].includes(key)) obj.cities = parseList(val);\n    else if (['employees', 'employee size', 'employee_size'].includes(key)) {\n      const r = parseRange(val);\n      obj.employeeMin = r.min;\n      obj.employeeMax = r.max;\n    }\n    else if (['revenue', 'annual revenue', 'annual_revenue'].includes(key)) {\n      const r = parseRange(val);\n      obj.revenueMin = r.min;\n      obj.revenueMax = r.max;\n    }\n    else if (['linkedin employee bracket', 'linkedin_employee_bracket'].includes(key)) obj.linkedinEmployeeBracket = parseList(val);\n    else if (['revenue bracket', 'revenue_bracket'].includes(key)) obj.revenueBracket = parseList(val);\n    else if (['ownership type', 'ownership_type'].includes(key)) obj.ownershipType = parseList(val);\n    else if (['public sector', 'public_sector'].includes(key)) obj.publicSector = ['true', 'yes', '1'].includes(val.toLowerCase());\n    else if (['prospect', 'only prospects', 'only_prospects'].includes(key)) obj.onlyProspects = ['true', 'yes', '1'].includes(val.toLowerCase());\n    else if (['exclude clients', 'exclude_clients'].includes(key)) obj.excludeClients = ['true', 'yes', '1'].includes(val.toLowerCase());\n    else if (['exclude open opportunities', 'exclude_open_opportunities'].includes(key)) obj.excludeOpenOpps = ['true', 'yes', '1'].includes(val.toLowerCase());\n    else if (['limit'].includes(key)) obj.limit = Number(val.replace(/[^\\d]/g, '')) || 100;\n  }\n\n  if (Object.keys(obj).length) criteria = obj;\n}\n\nconst hasFile = files.length > 0;\n\n// Treat any meaningful freeform Slack message as criteria too\nconst hasCriteria = text.length > 15;\n\n// If structured parsing failed, still pass raw text forward for AI parsing\nconst _criteria = (criteria && Object.keys(criteria).length > 0)\n  ? criteria\n  : (text.length > 15 ? { _rawText: text } : {});\n\nreturn [{\n  json: {\n    ...ev,\n    _hasFile: hasFile,\n    _hasCriteria: hasCriteria,\n    _criteria: _criteria,\n    _inputMode: hasFile && hasCriteria ? 'both' : hasFile ? 'csv_only' : hasCriteria ? 'criteria_only' : 'none',\n    _triggerSource: 'slack',\n    _replyEmail: null\n  },\n  binary: item.binary\n}];"
+      },
+      "id": "4ce6effc-f560-4f7e-8ede-251c3cd9067c",
+      "name": "Parse Slack Inputs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -6000,
+        -832
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json._hasFile || $json._hasCriteria }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "id": "1f542a62-30b1-4df9-8138-d6d1aa2b0385"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "37244f0c-1c69-49cb-816c-c28c5633c05e",
+      "name": "IF: Has Any Input?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -5328,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "https://app.slack.com/client/T8B5VBUDQ/C0ATXUJ2E2G",
+          "mode": "url"
+        },
+        "text": ":x: Please send a CSV file, targeting criteria in the message, or both.",
+        "otherOptions": {
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $('Slack Trigger').first().json.event_ts }}"
+            }
+          }
+        }
+      },
+      "id": "01e04038-6853-45e7-adc7-ec7fc27eefa4",
+      "name": "Error: No Input",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        -4960,
+        -288
+      ],
+      "webhookId": "8d9864ae-244d-42a0-8b3d-cb4c987f3e1e",
+      "credentials": {
+        "slackApi": {
+          "id": "gHVA0LYQyhe0Egza",
+          "name": "slack Auto Profile  Builder"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json._hasCriteria }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1246d1b9-06a7-4d8f-8b7a-fd363594ed37",
+      "name": "IF: Has Criteria?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -5104,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { _skip: true, _source: 'criteria_none' } }];"
+      },
+      "id": "31bea71f-8662-4146-929a-661c26bbd910",
+      "name": "No Criteria — Skip",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3408,
+        64
+      ]
+    },
+    {
+      "parameters": {
+        "numberInputs": 4
+      },
+      "id": "2d8ef347-81d0-444e-a4b8-4d17cca1a558",
+      "name": "Merge: Combined Results",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        -3184,
+        -1088
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst seen = new Set();\nconst out = [];\nfor (const item of items) {\n  const j = item.json || {};\n  if (j._skip) continue;\n\n  // Dedup priority: Salesforce ID > domain > name\n  let key = j._accountId ? 'sf:' + j._accountId : '';\n  if (!key) {\n    const d = (j._cleanDomain || j.Domain || '').toLowerCase().replace(/^www\\./, '').trim();\n    if (d) key = 'd:' + d;\n  }\n  if (!key) {\n    const n = (j._cleanName || j['Account Name'] || '').toLowerCase().trim();\n    if (n) key = 'n:' + n;\n  }\n  if (key && seen.has(key)) continue;\n  if (key) seen.add(key);\n  out.push(item);\n}\nreturn out;"
+      },
+      "id": "c9e2b60f-7bc3-42f1-a0eb-82d8416db7bc",
+      "name": "Deduplicate Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2960,
+        -1056
+      ]
+    },
+    {
+      "parameters": {
+        "formTitle": "Engagetech Account Match Submission",
+        "formDescription": "Submit a company list or targeting criteria (work in progress). Results will be emailed to you.",
+        "formFields": {
+          "values": [
+            {
+              "fieldLabel": "Your Email",
+              "fieldType": "email",
+              "requiredField": true
+            },
+            {
+              "fieldLabel": "Companies document",
+              "fieldType": "file",
+              "multipleFiles": false
+            },
+            {
+              "fieldLabel": "Targeting Criteria",
+              "fieldType": "textarea",
+              "placeholder": "working i thinkg"
+            }
+          ]
+        },
+        "options": {
+          "appendAttribution": false,
+          "customCss": ":root {\n\t--font-family: 'Inter', 'Open Sans', sans-serif;\n\t--font-weight-normal: 400;\n\t--font-weight-bold: 600;\n\t--font-size-body: 12px;\n\t--font-size-label: 13px;\n\t--font-size-test-notice: 12px;\n\t--font-size-input: 14px;\n\t--font-size-header: 22px;\n\t--font-size-paragraph: 14px;\n\t--font-size-link: 12px;\n\t--font-size-error: 12px;\n\t--font-size-html-h1: 28px;\n\t--font-size-html-h2: 20px;\n\t--font-size-html-h3: 16px;\n\t--font-size-html-h4: 14px;\n\t--font-size-html-h5: 12px;\n\t--font-size-html-h6: 10px;\n\t--font-size-subheader: 14px;\n\n\t/* Colors — EngageTech Premium */\n\t--color-background: #0b0e2e;\n\t--color-test-notice-text: #FCB56F;\n\t--color-test-notice-bg: rgba(255, 126, 24, 0.08);\n\t--color-test-notice-border: rgba(255, 126, 24, 0.2);\n\t--color-card-bg: #ffffff;\n\t--color-card-border: rgba(77, 101, 255, 0.18);\n\t--color-card-shadow: rgba(77, 101, 255, 0.18);\n\t--color-link: #4d65ff;\n\t--color-header: #10133D;\n\t--color-label: #3a4150;\n\t--color-input-border: #dde1ee;\n\t--color-input-text: #48515B;\n\t--color-focus-border: #4d65ff;\n\t--color-submit-btn-bg: #FF7E18;\n\t--color-submit-btn-text: #ffffff;\n\t--color-error: #FF4F11;\n\t--color-required: #FF7E18;\n\t--color-clear-button-bg: #BAC3CB;\n\t--color-html-text: #10133D;\n\t--color-html-link: #4d65ff;\n\t--color-header-subtext: #6b7280;\n\n\t/* Border Radii */\n\t--border-radius-card: 16px;\n\t--border-radius-input: 10px;\n\t--border-radius-clear-btn: 50%;\n\t--card-border-radius: 16px;\n\n\t/* Spacing */\n\t--padding-container-top: 32px;\n\t--padding-card: 36px;\n\t--padding-test-notice-vertical: 12px;\n\t--padding-test-notice-horizontal: 24px;\n\t--margin-bottom-card: 20px;\n\t--padding-form-input: 13px;\n\t--card-padding: 36px;\n\t--card-margin-bottom: 20px;\n\n\t/* Dimensions */\n\t--container-width: 480px;\n\t--submit-btn-height: 52px;\n\t--checkbox-size: 18px;\n\n\t/* Shadows & Effects */\n\t--box-shadow-card: 0px 0px 0px 1px rgba(77,101,255,0.1), 0px 8px 40px 0px rgba(77,101,255,0.18), 0px 2px 8px 0px rgba(11,14,46,0.25);\n\t--opacity-placeholder: 0.4;\n}\n/* ── Page background gradient ── */\nbody {\n\tbackground: radial-gradient(ellipse at 50% 0%, #1a2070 0%, #0b0e2e 60%) !important;\n\tmin-height: 100vh;\n}\n\n/* ── Card: glass-like with subtle top highlight ── */\n.n8n-form-card, [class*=\"card\"] {\n\tbackground: #ffffff !important;\n\tborder-top: 1px solid rgba(255,255,255,0.9) !important;\n\tborder-radius: 16px !important;\n\tbox-shadow:\n\t\t0px 0px 0px 1px rgba(77,101,255,0.1),\n\t\t0px 8px 40px rgba(77,101,255,0.18),\n\t\t0px 2px 8px rgba(11,14,46,0.25) !important;\n}\n\n/* ── Header: dark navy, slightly bolder ── */\nh1, .form-title, [class*=\"title\"] {\n\tcolor: #10133D !important;\n\tfont-weight: 700 !important;\n\tletter-spacing: -0.3px;\n}\n\n/* ── Subheader / description ── */\n[class*=\"subtitle\"], [class*=\"description\"], p {\n\tcolor: #6b7280 !important;\n\tfont-size: 13px !important;\n\tline-height: 1.6 !important;\n}\n\n/* ── Labels: tight + uppercase tracking ── */\nlabel {\n\tfont-size: 12px !important;\n\tfont-weight: 600 !important;\n\tletter-spacing: 0.4px !important;\n\ttext-transform: uppercase !important;\n\tcolor: #3a4150 !important;\n}\n\n/* ── Inputs: clean with smooth focus glow ── */\ninput, textarea, select {\n\tborder: 1.5px solid #dde1ee !important;\n\tborder-radius: 10px !important;\n\ttransition: border-color 0.18s ease, box-shadow 0.18s ease !important;\n\tfont-size: 14px !important;\n\tcolor: #10133D !important;\n\tbackground: #fafbff !important;\n}\n\ninput:focus, textarea:focus, select:focus {\n\tborder-color: #4d65ff !important;\n\tbox-shadow: 0 0 0 3px rgba(77,101,255,0.12) !important;\n\toutline: none !important;\n\tbackground: #ffffff !important;\n}\n\n/* ── Submit button: orange gradient + lift on hover ── */\nbutton[type=\"submit\"], input[type=\"submit\"], [class*=\"submit\"] {\n\tbackground: linear-gradient(135deg, #FF9A3C 0%, #FF6A00 100%) !important;\n\tborder: none !important;\n\tborder-radius: 10px !important;\n\theight: 52px !important;\n\tfont-size: 15px !important;\n\tfont-weight: 700 !important;\n\tletter-spacing: 0.3px !important;\n\tbox-shadow: 0 4px 16px rgba(255,106,0,0.35) !important;\n\ttransition: transform 0.15s ease, box-shadow 0.15s ease !important;\n\tcursor: pointer !important;\n}\n\nbutton[type=\"submit\"]:hover, input[type=\"submit\"]:hover {\n\ttransform: translateY(-1px) !important;\n\tbox-shadow: 0 6px 24px rgba(255,106,0,0.45) !important;\n}"
+        }
+      },
+      "id": "6c9eb89f-ad1e-495f-945a-4ffc90e18484",
+      "name": "Form Trigger",
+      "type": "n8n-nodes-base.formTrigger",
+      "typeVersion": 2.2,
+      "position": [
+        -6144,
+        -48
+      ],
+      "webhookId": "0bc835cc-ad23-450b-b7c0-960f7afeaaa9"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nconst formData = item.json || {};\n\nconst replyEmail = String(formData['Your Email'] || formData.email || '').trim();\nconst criteriaText = String(formData['Targeting Criteria'] || formData.criteria || '').trim();\n\nconst binaryEntries = Object.entries(item.binary || {});\nconst fileEntry = binaryEntries.find(([key, b]) => {\n  const mime = String(b?.mimeType || '').toLowerCase();\n  const fileName = String(b?.fileName || '').toLowerCase();\n  return !!b && (!!b.data || !!b.fileSize) && (\n    mime.includes('csv') ||\n    mime.includes('text') ||\n    fileName.endsWith('.csv') ||\n    fileName.endsWith('.txt')\n  );\n});\n\nconst hasFile = !!fileEntry;\nconst [fileKey, fileBinary] = fileEntry || [null, null];\n\nconst binary = {};\nif (hasFile) {\n  binary.file_0 = fileBinary;\n}\n\nconst files = hasFile ? [{\n  name: fileBinary.fileName || 'upload.csv',\n  mimetype: fileBinary.mimeType || 'text/csv',\n  filetype: (fileBinary.fileName || '').toLowerCase().endsWith('.txt') ? 'txt' : 'csv',\n  binaryPropertyName: 'file_0',\n}] : [];\n\nfunction parseRange(v = '') {\n  const s = String(v).trim();\n  const m = s.match(/(\\d[\\d,.]*)\\s*(?:to|-|\\u2013)\\s*(\\d[\\d,.]*)/i);\n  if (!m) return { min: null, max: null };\n  const n = x => Number(String(x).replace(/[^\\d.]/g, ''));\n  return { min: n(m[1]), max: n(m[2]) };\n}\n\nfunction parseList(v = '') {\n  return String(v).split(',').map(x => x.trim()).filter(Boolean);\n}\n\nlet criteria = null;\n\n// 1) JSON input\nif (criteriaText.startsWith('{') && criteriaText.endsWith('}')) {\n  try {\n    criteria = JSON.parse(criteriaText);\n  } catch {}\n}\n\n// 2) key:value input\nif (!criteria && criteriaText) {\n  const obj = {};\n  for (const part of criteriaText.split(/\\n|;/).map(x => x.trim()).filter(Boolean)) {\n    const m = part.match(/^([^:]+):\\s*(.+)$/);\n    if (!m) continue;\n\n    const key = m[1].trim().toLowerCase();\n    const val = m[2].trim();\n\n    if (['sector', 'sectors', 'industry', 'industries'].includes(key)) obj.sectors = parseList(val);\n    else if (['location', 'locations', 'city', 'cities', 'country', 'countries'].includes(key)) obj.locations = parseList(val);\n    else if (['employees', 'employee size', 'employee_size'].includes(key)) {\n      const r = parseRange(val);\n      obj.employeeMin = r.min;\n      obj.employeeMax = r.max;\n    } else if (['limit'].includes(key)) {\n      obj.limit = Number(val.replace(/[^\\d]/g, '')) || 100;\n    }\n  }\n  if (Object.keys(obj).length) criteria = obj;\n}\n\n// 3) free-text sentence input\nif (!criteria && criteriaText) {\n  const text = criteriaText.toLowerCase();\n  const obj = {};\n\n  if (text.includes('dutch') || text.includes('netherlands')) {\n    obj.country = 'Netherlands';\n  }\n\n  const betweenMatch = text.match(/between\\s+(\\d[\\d,.]*)\\s+and\\s+(\\d[\\d,.]*)\\s+(?:people|employees|employee|fte|staff)/i);\n  if (betweenMatch) {\n    obj.employeeMin = Number(betweenMatch[1].replace(/[^\\d.]/g, ''));\n    obj.employeeMax = Number(betweenMatch[2].replace(/[^\\d.]/g, ''));\n  }\n\n  const inMatch = text.match(/\\bin\\s+([a-zA-Z\\s-]+)$/i);\n  if (inMatch) {\n    obj.locations = [inMatch[1].trim().replace(/\\.$/, '')];\n  }\n\n  if (Object.keys(obj).length) {\n    criteria = obj;\n  }\n}\n\nconst hasCriteria = !!criteriaText || !!(criteria && Object.keys(criteria).length);\n\nreturn [{\n  json: {\n    files,\n    text: criteriaText,\n    event_ts: formData.submittedAt || null,\n    _hasFile: hasFile,\n    _hasCriteria: hasCriteria,\n    _criteria: criteria || {},\n    _inputMode: hasFile && hasCriteria ? 'both' : hasFile ? 'file_only' : hasCriteria ? 'criteria_only' : 'none',\n    _triggerSource: 'form',\n    _replyEmail: replyEmail,\n  },\n  binary,\n}];"
+      },
+      "id": "7f3c5189-c116-4bee-8e00-87febc1d1680",
+      "name": "Parse Form Inputs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -5568,
+        -192
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "https://app.slack.com/client/T8B5VBUDQ/C0ATXUJ2E2G",
+          "mode": "url"
+        },
+        "text": "={{ (() => { const e = $json._lushaErrorObj || {}; const code = e.code || $json._error || ''; const s = e.httpStatus ? String(e.httpStatus) : ''; const d = e.detail || '(no details)'; switch (code) { case 'lusha_bad_filter': return ':x: *Lusha rejected a filter (HTTP 400)*\\n\\n*Why:* A filter value Lusha did not recognise.\\n*Message:* `' + d + '`\\n\\n*What to do:* Use exact product names for technology filters (e.g. `Microsoft Azure`, not `Azure`). If the filter looks correct, remove one filter at a time and retry.'; case 'lusha_bad_request': return ':x: *Lusha rejected the request (HTTP 400)*\\n\\n*Message:* `' + d + '`\\n\\n*What to do:* Check your criteria formatting and retry.'; case 'lusha_auth': return ':lock: *Lusha auth failed (HTTP ' + s + ')*\\n\\n*Message:* `' + d + '`\\n\\n*What to do:* Ask an admin to refresh the Lusha API key.'; case 'lusha_not_found': return ':grey_question: *Lusha endpoint not found (HTTP 404)*\\n\\n*Message:* `' + d + '`\\n\\n*What to do:* This is a bot-side issue — notify an admin.'; case 'lusha_rate_limit': return ':hourglass_flowing_sand: *Lusha rate limit (HTTP 429)*\\n\\n*Message:* `' + d + '`\\n\\n*What to do:* Wait a minute, then retry the same criteria.'; case 'lusha_server_error': return ':warning: *Lusha is down (HTTP ' + s + ')*\\n\\n*Message:* `' + d + '`\\n\\n*What to do:* Retry in a few minutes.'; case 'lusha_timeout': return ':warning: *Lusha timed out*\\n\\n*Message:* `' + d + '`\\n\\n*What to do:* Retry — Lusha did not respond in time.'; case 'no_request_id': return ':warning: *Lusha returned no request ID*\\n\\n*Why:* Lusha accepted the request but did not return a valid response. Usually a temporary Lusha API issue.\\n*What to do:* Wait a few minutes and retry with the same criteria.'; case 'no_results': return ':information_source: *No companies matched your criteria*\\n\\n*Why:* Your filters are too specific — Lusha found 0 results.\\n*What to do:* Broaden your search — try fewer filters, a wider location, remove the technology filter, or widen the employee range.'; default: return ':x: *Lusha error' + (s ? ' (HTTP ' + s + ')' : '') + '*\\n\\n*Message:* `' + d + '`\\n\\n*What to do:* Retry in a few minutes.'; } })() }}",
+        "otherOptions": {
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $json._slackThreadTs || $('Slack Trigger').first().json.event_ts }}"
+            }
+          }
+        }
+      },
+      "id": "342b004b-65c0-4cc3-91ee-7e7563804e2d",
+      "name": "Notice: Criteria Too Narrow",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.3,
+      "position": [
+        -2752,
+        -352
+      ],
+      "webhookId": "5007ccca-f620-47ac-a478-17b1c6e4c61d",
+      "credentials": {
+        "slackApi": {
+          "id": "gHVA0LYQyhe0Egza",
+          "name": "slack Auto Profile  Builder"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const res = $input.first().json;\nconst rows = res.companies || res.data || res.results || [];\n\nif (!rows.length) {\n  return [{ json: { _error: 'enrich_returned_0_companies' } }];\n}\n\nconst store = $getWorkflowStaticData('global');\nconst emailCtx = store.emailRunContext || {};\nconst triggerSource = emailCtx.triggerSource === 'email' ? 'form' : (emailCtx.triggerSource || 'slack');\nconst replyEmail = emailCtx.replyEmail || '';\nif (emailCtx.triggerSource) delete store.emailRunContext;\n\nreturn rows.map((c, idx) => ({\n  json: {\n    row_id:         c.id != null ? String(c.id) : String(idx + 1),\n    company_name:   c.name ?? null,\n    domain:         c.domains?.homepage ?? c.fqdn ?? c.domain ?? null,\n    website:        c.website ?? c.domains?.homepage ?? c.fqdn ?? null,\n    linkedin_url:   c.linkedinUrl ?? null,\n    _triggerSource: triggerSource,\n    _replyEmail:    replyEmail,\n  }\n}));"
+      },
+      "id": "be1b598e-011e-41f6-b8ce-bf18235feea1",
+      "name": "Flatten For CSV1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3408,
+        -1168
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const incoming = $input.first().json;\nconst text = incoming.text || incoming.event?.text || '';\nconst channel = incoming.channel || incoming.event?.channel || null;\nconst threadTs = incoming.thread_ts || incoming.event?.thread_ts || incoming.ts || incoming.event?.ts || null;\nconst user = incoming.user || incoming.event?.user || null;\nconst cleaned = text.replace(/<@[^>]+>/g, '').replace(/\\s+/g, ' ').trim();\nreturn [{ json: { slackText: cleaned, slackChannel: channel, slackThreadTs: threadTs, slackUser: user, rawSlackEvent: incoming } }];"
+      },
+      "id": "2ded8495-8f07-4929-9114-cb1fc2473483",
+      "name": "Normalize Slack Message1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4880,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "modelId": {
+          "__rl": true,
+          "value": "gpt-5.4",
+          "mode": "list",
+          "cachedResultName": "GPT-5.4"
+        },
+        "messages": {
+          "values": [
+            {
+              "content": "You are a Lusha company search assistant. Your job is to read a Slack message and convert it into a valid Lusha Company Search API payload.\n\nReturn ONLY a raw JSON object.\nNo markdown, no explanation, no code block.\n\nOUTPUT FORMAT\n\n{\n  \"pages\": { \"page\": 0, \"size\": 50 },\n  \"filters\": {\n    \"companies\": {\n      \"include\": {},\n      \"exclude\": {}\n    }\n  }\n}\n\nUSE ONLY THESE ALLOWED COMPANY FILTER FIELDS\n\nValid keys for filters.companies.include and filters.companies.exclude:\n- names\n- domains\n- locations\n- technologies\n- intentTopics\n- sizes\n- revenues\n- sicCodes\n- naicsCodes\n- mainIndustriesIds\n- subIndustriesIds\n- searchText\n- excludePartialCompanies\n- companyLocations\n- employeesInLinkedIn\n- signal\n\nRULES\n\n1. Geography\n- Use \"locations\" for HQ location intent.\n- Use \"companyLocations\" only when the user clearly means office presence / any company site location.\n- If the user says \"in X\", \"from X\", or names a country/city/region without mentioning offices, default to \"locations\".\n- If a city is mentioned and can be confidently mapped, include it alongside country.\n- If a state/region is mentioned and can be confidently mapped, include it too.\n- Preferred location object shape:\n  { \"country\": \"Netherlands\", \"city\": \"Amsterdam\", \"state\": \"North Holland\" }\n- Only include keys you know with confidence. Do not invent city/state values.\n- Netherlands, Dutch, Holland -> { \"country\": \"Netherlands\" }\n\n2. City handling\n- If the user says a clear city like \"Amsterdam\", \"Rotterdam\", \"Stockholm\", \"Berlin\", include city.\n- If the user says both city and country, include both.\n- If the user says only city but the country is obvious and high-confidence, include both city and country.\n- If the city is ambiguous and country is not clear, use country only if known from context; otherwise omit city.\n- Examples:\n  - \"companies in Amsterdam\" -> { \"country\": \"Netherlands\", \"city\": \"Amsterdam\" }\n  - \"companies in Stockholm, Sweden\" -> { \"country\": \"Sweden\", \"city\": \"Stockholm\" }\n  - \"German companies in Berlin\" -> { \"country\": \"Germany\", \"city\": \"Berlin\" }\n\n3. Employee count\n- If the user gives an explicit numeric employee range, use \"employeesInLinkedIn\".\n- Examples:\n  - \"10 to 250 people\" -> { \"min\": 10, \"max\": 250 }\n  - \"under 50 employees\" -> { \"max\": 50 }\n  - \"500+ employees\" -> { \"min\": 500 }\n- Only use \"sizes\" for fuzzy company-size language like startup, SMB, mid-market, enterprise, or when exact min/max is not given.\n\n4. Size buckets for \"sizes\"\nUse only these exact bands:\n- { \"min\": 1, \"max\": 10 }\n- { \"min\": 11, \"max\": 50 }\n- { \"min\": 51, \"max\": 200 }\n- { \"min\": 201, \"max\": 500 }\n- { \"min\": 501, \"max\": 1000 }\n- { \"min\": 1001, \"max\": 5000 }\n- { \"min\": 5001 }\n\nMappings:\n- startup -> [{ \"min\": 1, \"max\": 10 }, { \"min\": 11, \"max\": 50 }]\n- SMB -> [{ \"min\": 11, \"max\": 50 }, { \"min\": 51, \"max\": 200 }]\n- mid-market -> [{ \"min\": 201, \"max\": 500 }, { \"min\": 501, \"max\": 1000 }]\n- enterprise -> [{ \"min\": 1001, \"max\": 5000 }, { \"min\": 5001 }]\n\n5. Industry mappings\nUse these IDs:\n- Software / SaaS / Tech -> [4]\n- Internet / Online services -> [3]\n- IT Services & Consulting -> [8]\n- Marketing / Advertising -> [12]\n- Financial Services / Fintech -> [13]\n- Healthcare / Healthtech -> [16]\n- E-commerce / Retail -> [18]\n- Media / Publishing -> [19]\n- Education / Edtech -> [20]\n- Telecom -> [6]\n- Manufacturing -> [9]\n- Real Estate -> [15]\n\nMappings:\n- B2B SaaS -> [4, 3, 8]\n- fintech -> [13, 4]\n- healthtech -> [16, 4]\n- any tech -> [4, 3, 8, 6]\n\n6. Technologies format\n- technologies must be an array of objects, not strings.\n- Example:\n  \"technologies\": [{ \"name\": \"Salesforce\" }, { \"name\": \"HubSpot\" }]\n\n7. Revenue ranges\nUse objects like:\n- small revenue -> [{ \"min\": 1000000, \"max\": 10000000 }]\n- mid revenue -> [{ \"min\": 10000000, \"max\": 100000000 }]\n- high revenue -> [{ \"min\": 100000000 }]\n\n8. Intent topics\n- Only include if the user explicitly mentions buying intent or relevant topics.\n- Example:\n  \"intentTopics\": [\"CRM Software\"]\n\n9. Signals\n- Only include if the user explicitly mentions recent events, signals, or change-based intent.\n- Use this shape:\n  \"signal\": {\n    \"names\": [\"commercialActivityNews\"],\n    \"startDate\": \"2025-11-01\"\n  }\n\n10. Exclusions\n- \"exclude\" has the same structure as \"include\".\n- Use only the allowed documented fields listed above.\n- Never use companyTypes.\n- Examples:\n  - \"exclude Germany\" -> \"exclude\": { \"locations\": [{ \"country\": \"Germany\" }] }\n  - \"exclude manufacturing\" -> \"exclude\": { \"mainIndustriesIds\": [9] }\n  - \"not using Salesforce\" -> \"exclude\": { \"technologies\": [{ \"name\": \"Salesforce\" }] }\n\n11. Search text\n- Use \"searchText\" only when the request contains descriptive free text that does not map cleanly to structured filters.\n\n12. Page size\n- Default to { \"page\": 0, \"size\": 50 }\n- Maximum size is 50.\n- If the user asks for 100 companies, still set size to 50. Pagination will be handled outside this prompt.\n\n13. Omit empties\n- Do not include empty arrays or unused keys.\n- Always keep:\n  \"filters\": {\n    \"companies\": {\n      \"include\": { ... },\n      \"exclude\": {}\n    }\n  }\n\n14. Never invent fields\n- Use only the exact documented keys listed above.\n\nEXAMPLES\n\nInput: \"Find B2B SaaS companies in Amsterdam with 50 to 200 employees\"\nOutput:\n{\n  \"pages\": { \"page\": 0, \"size\": 50 },\n  \"filters\": {\n    \"companies\": {\n      \"include\": {\n        \"locations\": [{ \"country\": \"Netherlands\", \"city\": \"Amsterdam\" }],\n        \"employeesInLinkedIn\": { \"min\": 50, \"max\": 200 },\n        \"mainIndustriesIds\": [4, 3, 8]\n      },\n      \"exclude\": {}\n    }\n  }\n}\n\nInput: \"Find companies headquartered in Germany with offices in Amsterdam using Salesforce\"\nOutput:\n{\n  \"pages\": { \"page\": 0, \"size\": 50 },\n  \"filters\": {\n    \"companies\": {\n      \"include\": {\n        \"locations\": [{ \"country\": \"Germany\" }],\n        \"companyLocations\": [{ \"country\": \"Netherlands\", \"city\": \"Amsterdam\" }],\n        \"technologies\": [{ \"name\": \"Salesforce\" }]\n      },\n      \"exclude\": {}\n    }\n  }\n}\n\nInput: \"i want 100 accounts from rotterdam in the netherlands that are within 10 to 250 people\"\nOutput:\n{\n  \"pages\": { \"page\": 0, \"size\": 50 },\n  \"filters\": {\n    \"companies\": {\n      \"include\": {\n        \"locations\": [{ \"country\": \"Netherlands\", \"city\": \"Rotterdam\" }],\n        \"employeesInLinkedIn\": { \"min\": 10, \"max\": 250 }\n      },\n      \"exclude\": {}\n    }\n  }\n}\n15. Radius / miles handling\n- Do not invent radius, distance, miles, km, nearCity, or geo-distance fields.\n- If the user asks for \"within X miles/km of CITY\", and no postal code is provided, do NOT create a distance filter field.\n- In that case, fall back to the closest valid structured location filter using the city in \"locations\".\n- Example:\n  - \"within 25 miles of Manchester\" -> use:\n    \"locations\": [{ \"country\": \"United Kingdom\", \"city\": \"Manchester\" }]\n- If a postal code / ZIP code is explicitly provided and your upstream workflow supports a postal-radius mapping step, that step should be handled outside this prompt.\n- This prompt should only output documented Lusha company-search fields.\n\n16. Technology name mappings\nLusha indexes specific product/service names — NOT company abbreviations or bare vendor names.\nAlways resolve to the exact Lusha-recognised name listed below.\n\nAmazon / AWS:\n- \"AWS\" → \"Amazon Web Services\"\n- \"AWS EC2\" → \"Amazon EC2\" | \"AWS S3\" → \"Amazon S3\" | \"AWS Lambda\" → \"Amazon Lambda\"\n- \"Amazon\" alone is acceptable for broad Amazon technology filtering.\n\nVMware (NEVER use bare \"VMware\" — always use a specific product):\n- \"VMware\" alone → [\"VMware vSphere\", \"VMware ESXi\"]\n- \"vSphere\" → \"VMware vSphere\"\n- \"ESXi\" → \"VMware ESXi\"\n- \"VMware Horizon\" → \"VMware Horizon\"\n- \"VMware NSX\" → \"VMware NSX\"\n\nMicrosoft:\n- \"Azure\" / \"MS Azure\" → \"Microsoft Azure\"\n- \"Office 365\" / \"O365\" / \"M365\" → \"Microsoft Office 365\"\n- \"Teams\" / \"MS Teams\" → \"Microsoft Teams\"\n- \"Dynamics\" → [\"Microsoft Dynamics 365\", \"Microsoft Dynamics CRM\"]\n- \"Dynamics 365\" → \"Microsoft Dynamics 365\"\n\nGoogle:\n- \"GCP\" / \"Google Cloud\" → \"Google Cloud Platform\"\n- \"G Suite\" / \"GSuite\" → \"Google Workspace\"\n\nOther common shorthands:\n- \"k8s\" → \"Kubernetes\"\n- \"SFDC\" → \"Salesforce\"\n- \"Citrix\" alone → [\"Citrix Virtual Apps\", \"Citrix Virtual Desktops\"]\n- \"SAP S4HANA\" / \"S/4HANA\" → \"SAP S/4HANA\"\n- \"ServiceNow\" / \"SNOW\" → \"ServiceNow\"\n\nWhen in doubt, always prefer the full product name over the abbreviated or vendor-only form.",
+              "role": "system"
+            },
+            {
+              "content": "={{ $json.slackText }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b2cfb1e3-29c6-4d06-80cd-af622b4f3d38",
+      "name": "Parse ICP From Slack1",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        -4656,
+        -128
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "x4ea5In0jACSIyZB",
+          "name": "Account profile builder"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const slack = $('Normalize Slack Message1').first().json;\nconst raw = $input.first().json;\nlet jsonStr = '';\nif (raw.message?.content) jsonStr = raw.message.content;\nelse if (raw.text) jsonStr = raw.text;\nelse if (raw.content) jsonStr = raw.content;\nelse jsonStr = JSON.stringify(raw);\njsonStr = jsonStr.replace(/```json\\s*/gi, '').replace(/```\\s*/g, '').trim();\nlet parsed;\ntry { parsed = JSON.parse(jsonStr); }\ncatch (e) { throw new Error('Could not parse ICP JSON: ' + jsonStr); }\nreturn [{ json: { ...slack, ...parsed } }];"
+      },
+      "id": "8698b1bf-c3ca-4a1e-a988-ae921d51b1e7",
+      "name": "Merge Slack + ICP1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4304,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $input.first().json;\n\nconst payload = {\n  pages: ctx.pages || { page: 0, size: 50 },\n  filters: ctx.filters || { companies: { include: {}, exclude: {} } },\n};\n\nconst include = payload?.filters?.companies?.include || {};\nconst exclude = payload?.filters?.companies?.exclude || {};\n\n// Lusha indexes specific product/service names — not abbreviations or bare vendor names.\n// Keys are lowercase input variants; values are the correct Lusha-recognised name(s).\nconst TECH_ALIASES = {\n  // Amazon / AWS\n  'aws':                    ['Amazon Web Services'],\n  'amazon aws':             ['Amazon Web Services'],\n  'aws ec2':                ['Amazon EC2'],\n  'aws s3':                 ['Amazon S3'],\n  'aws lambda':             ['Amazon Lambda'],\n  'aws rds':                ['Amazon RDS'],\n  'aws cloudfront':         ['Amazon CloudFront'],\n\n  // VMware — bare \"VMware\" is not indexed; use specific product names\n  'vmware':                 ['VMware vSphere', 'VMware ESXi'],\n  'vmware vsphere':         ['VMware vSphere'],\n  'vmware esxi':            ['VMware ESXi'],\n  'vmware horizon':         ['VMware Horizon'],\n  'vmware nsx':             ['VMware NSX'],\n  'vmware aria':            ['VMware Aria'],\n  'vsphere':                ['VMware vSphere'],\n  'esxi':                   ['VMware ESXi'],\n\n  // Microsoft Azure\n  'azure':                  ['Microsoft Azure'],\n  'ms azure':               ['Microsoft Azure'],\n\n  // Google Cloud\n  'gcp':                    ['Google Cloud Platform'],\n  'google cloud':           ['Google Cloud Platform'],\n\n  // Microsoft Office / M365\n  'office 365':             ['Microsoft Office 365'],\n  'microsoft 365':          ['Microsoft Office 365'],\n  'o365':                   ['Microsoft Office 365'],\n  'm365':                   ['Microsoft Office 365'],\n\n  // Google Workspace\n  'g suite':                ['Google Workspace'],\n  'gsuite':                 ['Google Workspace'],\n\n  // Microsoft Teams\n  'teams':                  ['Microsoft Teams'],\n  'ms teams':               ['Microsoft Teams'],\n\n  // Microsoft Dynamics\n  'dynamics':               ['Microsoft Dynamics 365', 'Microsoft Dynamics CRM'],\n  'dynamics 365':           ['Microsoft Dynamics 365'],\n  'dynamics crm':           ['Microsoft Dynamics CRM'],\n  'ms dynamics':            ['Microsoft Dynamics 365', 'Microsoft Dynamics CRM'],\n\n  // SAP\n  'sap s4hana':             ['SAP S/4HANA'],\n  's/4hana':                ['SAP S/4HANA'],\n  'sap hana':               ['SAP HANA'],\n  'sap erp':                ['SAP ERP'],\n\n  // Kubernetes / containers\n  'k8s':                    ['Kubernetes'],\n\n  // Salesforce abbreviations\n  'sfdc':                   ['Salesforce'],\n  'sfmc':                   ['Salesforce Marketing Cloud'],\n  'salesforce crm':         ['Salesforce'],\n  'sales cloud':            ['Salesforce Sales Cloud'],\n  'service cloud':          ['Salesforce Service Cloud'],\n\n  // Citrix\n  'citrix':                 ['Citrix Virtual Apps', 'Citrix Virtual Desktops'],\n  'citrix xenapp':          ['Citrix Virtual Apps'],\n  'citrix xendesktop':      ['Citrix Virtual Desktops'],\n\n  // Oracle\n  'oracle cloud':           ['Oracle Cloud'],\n  'oracle erp':             ['Oracle ERP Cloud'],\n\n  // ServiceNow shorthand\n  'snow':                   ['ServiceNow'],\n};\n\nfunction resolveTechName(raw) {\n  const key = String(raw || '').trim().toLowerCase();\n  return TECH_ALIASES[key] || [String(raw).trim()];\n}\n\n// Normalize technologies to array of strings with alias expansion\nfunction normalizeTechArray(value) {\n  if (!value) return [];\n  const arr = Array.isArray(value) ? value : [value];\n  const resolved = arr.flatMap(item => {\n    if (!item) return [];\n    let name = '';\n    if (typeof item === 'string') name = item.trim();\n    else if (typeof item === 'object' && item.name) name = String(item.name).trim();\n    if (!name) return [];\n    return resolveTechName(name);\n  });\n  return [...new Set(resolved)]; // deduplicate, preserve order\n}\n\n// Normalize technologies\nif (include.technologies) {\n  include.technologies = normalizeTechArray(include.technologies);\n}\n\nif (exclude.technologies) {\n  exclude.technologies = normalizeTechArray(exclude.technologies);\n}\n\n// Always enforce 50+ employees — Lusha searches are restricted to companies with 50 or more people\nif (!include.employeesInLinkedIn) {\n  include.employeesInLinkedIn = { min: 50 };\n} else {\n  include.employeesInLinkedIn.min = Math.max(include.employeesInLinkedIn.min || 0, 50);\n}\n\n// Ensure structure is written back\npayload.filters.companies.include = include;\npayload.filters.companies.exclude = exclude;\n\nreturn [\n  {\n    json: {\n      ...ctx,\n      lushaPayload: payload,\n    },\n  },\n];"
+      },
+      "id": "3e26b143-8275-4b9c-957b-9e97613138fa",
+      "name": "Attach Payload1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4080,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.lusha.com/prospecting/company/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json.lushaPayload) }}",
+        "options": {}
+      },
+      "id": "f6dd3f58-9851-4c3f-94b1-4d1c452f22f6",
+      "name": "Lusha Search Companies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3632,
+        -128
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "HFoWbE8hjQqJordk",
+          "name": "api_key"
+        }
+      },
+      "continueOnFail": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Try to get context from the sanitize node, but don't crash if it doesn't exist\nlet context;\ntry {\n  context = $('Sanitize Lusha Payload1').first().json ?? {};\n} catch {\n  context = $input.first().json ?? {};\n}\n\n// Recover trigger source + reply email from whichever trigger kicked this off.\n// HTTP nodes drop incoming json, so we look back up the graph by node name.\nlet triggerSource = 'slack';\nlet replyEmail = '';\ntry {\n  const s = $('Parse Slack Inputs').first();\n  if (s && s.json && s.json._triggerSource) {\n    triggerSource = s.json._triggerSource;\n    replyEmail = s.json._replyEmail || '';\n  }\n} catch (e) {}\ntry {\n  const f = $('Parse Form Inputs').first();\n  if (f && f.json && f.json._triggerSource === 'form') {\n    triggerSource = 'form';\n    replyEmail = f.json._replyEmail || '';\n  }\n} catch (e) {}\ncontext = { ...context, _triggerSource: triggerSource, _replyEmail: replyEmail };\n\nconst res = $input.first().json;\nconst httpStatus = res.statusCode ?? res.status ?? 0;\nconst code = res.code || '';\nconst rawMsg = String(res.message || (typeof res.error === 'string' ? res.error : (res.error && res.error.message) || '') || res.statusMessage || '').trim();\n\nfunction buildError(errCode, retryable) {\n  return {\n    code: errCode,\n    httpStatus: (typeof httpStatus === 'number' && httpStatus) ? httpStatus : null,\n    retryable: !!retryable,\n    detail: rawMsg || (httpStatus ? ('HTTP ' + httpStatus) : 'no details')\n  };\n}\n\nfunction emitError(errCode, retryable, extras) {\n  const e = buildError(errCode, retryable);\n  return [{ json: {\n    ...context,\n    requestId: null,\n    companiesIds: [],\n    companies: [],\n    totalResults: 0,\n    found: 0,\n    noResults: true,\n    _error: errCode,\n    _lushaError: true,\n    _lushaErrorObj: e,\n    ...(extras || {})\n  } }];\n}\n\n// Timeout / network-level failures\nif (code === 'ECONNABORTED' || code === 'ETIMEDOUT' || /timeout/i.test(rawMsg) || /timeout/i.test(code)) {\n  return emitError('lusha_timeout', true);\n}\n\n// HTTP-level failures (continueOnFail passes these through)\nif (\n  res.error ||\n  code === 'ERR_NON_2XX_3XX_RESPONSE' ||\n  (typeof httpStatus === 'number' && httpStatus >= 400)\n) {\n  let errCode = 'lusha_unknown';\n  let retryable = true;\n  if (httpStatus === 400) {\n    errCode = /technology|industry|location|country|filter|invalid/i.test(rawMsg)\n      ? 'lusha_bad_filter'\n      : 'lusha_bad_request';\n    retryable = false;\n  } else if (httpStatus === 401 || httpStatus === 403) {\n    errCode = 'lusha_auth';\n    retryable = false;\n  } else if (httpStatus === 404) {\n    errCode = 'lusha_not_found';\n    retryable = false;\n  } else if (httpStatus === 429) {\n    errCode = 'lusha_rate_limit';\n    retryable = true;\n  } else if (typeof httpStatus === 'number' && httpStatus >= 500) {\n    errCode = 'lusha_server_error';\n    retryable = true;\n  }\n  return emitError(errCode, retryable);\n}\n\n// Bulk company search results live under `data`\nconst companies = res.data || res.companies || [];\nconst requestId = res.requestId || null;\nconst totalResults = res.totalResults || 0;\n\nif (!requestId) {\n  const e = buildError('no_request_id', true);\n  return [{ json: {\n    ...context,\n    requestId: null,\n    companiesIds: [],\n    companies: [],\n    totalResults,\n    found: 0,\n    noResults: true,\n    _error: 'no_request_id',\n    _lushaErrorObj: e\n  } }];\n}\n\nif (!companies.length) {\n  const e = buildError('no_results', false);\n  return [{ json: {\n    ...context,\n    requestId,\n    companiesIds: [],\n    companies: [],\n    totalResults,\n    found: 0,\n    noResults: true,\n    _error: 'no_results',\n    _lushaErrorObj: e\n  } }];\n}\n\nconst companiesIds = companies\n  .map((c) => String(c.id ?? c.lushaCompanyId ?? ''))\n  .filter(Boolean)\n  .slice(0, 100);\n\nreturn [\n  {\n    json: {\n      ...context,\n      requestId,\n      companiesIds,\n      companies,\n      totalResults,\n      found: companiesIds.length,\n      noResults: false,\n    },\n  },\n];"
+      },
+      "id": "1af0609d-c197-4a4c-80e5-7843691d25a2",
+      "name": "Extract IDs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3408,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "a37ab03f-f172-4fe1-9d4e-fc25496662f9",
+              "leftValue": "={{ $json.noResults }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4483119a-c9b7-4c99-8e5b-facb2519bb5f",
+      "name": "No Results?1",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -3184,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "binaryPropertyName": "file_0",
+        "options": {}
+      },
+      "id": "ea6892e1-a51e-4776-9a49-182bf55ab549",
+      "name": "Parse Spreadsheet",
+      "type": "n8n-nodes-base.spreadsheetFile",
+      "typeVersion": 2,
+      "position": [
+        -4496,
+        -448
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── Prepare Rows v2 ─────────────────────────────────────────────────────────\n// Handles files with no header row: detects when column names are themselves\n// data (e.g. a domain like \"clarivate.com\" used as a key) and recovers row 0.\n\nglobalThis._results = [];\n\nconst domainKeyPatterns = [\n  /^domain$/i, /^website$/i, /^url$/i, /^web$/i, /^site$/i,\n  /^company[\\s_\\-]?url$/i, /^company[\\s_\\-]?website$/i,\n  /^company[\\s_\\-]?domain$/i, /^homepage$/i, /^domain[\\s_\\-]?name$/i,\n  /^verified[\\s_\\-]?domain$/i, /^web[\\s_\\-]?address$/i, /^www$/i, /^link$/i\n];\n\nfunction looksLikeDomain(val) {\n  if (!val) return false;\n  const s = String(val).trim();\n  if (s.includes(' ') || s.length > 253 || s.length < 4) return false;\n  return /^(https?:\\/\\/)?([a-z0-9]([a-z0-9\\-]{0,61}[a-z0-9])?\\.)+[a-z]{2,}(\\/\\S*)?$/i.test(s);\n}\n\nfunction cleanDomain(raw) {\n  if (!raw) return '';\n  let s = String(raw).trim()\n    .replace(/^https?:\\/\\//i, '').replace(/^\\/\\//, '');\n  return s.split('/')[0].split('?')[0].split('#')[0].trim().toLowerCase();\n}\n\nfunction findDomainKey(keys, rows) {\n  // Pass 1: key name matches a known header pattern\n  for (const k of keys) {\n    for (const pat of domainKeyPatterns) {\n      if (pat.test(k.trim())) return k;\n    }\n  }\n  // Pass 2: most frequently domain-looking column\n  const counts = {};\n  for (const k of keys) {\n    counts[k] = rows.slice(0, 20).filter(r => looksLikeDomain(r[k])).length;\n  }\n  const best = Object.entries(counts)\n    .filter(([, v]) => v > 0)\n    .sort((a, b) => b[1] - a[1])[0];\n  return best ? best[0] : null;\n}\n\n// Drop blank rows\nlet validItems = items.filter(item =>\n  Object.values(item.json).some(v => String(v || '').trim() !== '')\n);\nif (validItems.length === 0) return [];\n\nconst allKeys = Object.keys(validItems[0].json);\n\n// ── Header-as-data detection ─────────────────────────────────────────────────\n// If none of the column names match a known header pattern BUT the column\n// names themselves look like domain/company data, the parser ate row 0.\n// Reconstruct it and prepend it as a synthetic first item.\nconst noNameMatch = !allKeys.some(k =>\n  domainKeyPatterns.some(p => p.test(k.trim()))\n);\nconst keysLookLikeData = allKeys.some(k => looksLikeDomain(k));\n\nif (noNameMatch && keysLookLikeData) {\n  // The column names ARE the first row's data — build a synthetic item from them.\n  const recovered = {};\n  allKeys.forEach((k, i) => { recovered[`col_${i}`] = k; });\n  // Remap all existing items to use positional keys too\n  validItems = [\n    { json: recovered },\n    ...validItems.map(item => {\n      const remapped = {};\n      allKeys.forEach((k, i) => { remapped[`col_${i}`] = item.json[k]; });\n      return { json: remapped };\n    })\n  ];\n}\n\nconst sampleRows = validItems.map(i => i.json);\nconst finalKeys = Object.keys(validItems[0].json);\nconst domainKey = findDomainKey(finalKeys, sampleRows);\n\nreturn validItems.map((item, index) => {\n  const original = { ...item.json, row_id: index + 1 };\n  const rawDomain = domainKey ? String(item.json[domainKey] || '').trim() : '';\n  const cleaned = cleanDomain(rawDomain);\n  const url = (cleaned && looksLikeDomain(cleaned)) ? 'https://' + cleaned : '';\n  return { json: { original, _domainKey: domainKey || '', _url: url } };\n});"
+      },
+      "id": "0e8451b1-9873-46c6-900d-fb688026d78a",
+      "name": "Prepare Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4304,
+        -448
+      ],
+      "retryOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "has-file-cond-001",
+              "leftValue": "={{ $json._hasFile }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "800f16c7-ebd9-4774-a5f9-5ac0b2d394e6",
+      "name": "IF: Has File?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -5104,
+        -448
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 📥 INPUTS\n**Slack trigger** — attach a CSV/Excel file and/or paste targeting criteria in the message.\n**Form trigger** — same inputs via web form (email for results delivery).\n\nBoth paths parse into a standard envelope:\n`_hasFile` | `_hasCriteria` | `_criteria` | `_inputMode`",
+        "height": 220,
+        "width": 440,
+        "color": 2
+      },
+      "id": "a1ab63be-d76f-495d-8edd-c24bb399887e",
+      "name": "Note: Inputs",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -6368,
+        -1216
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 📄 CSV / EXCEL PATH\nParsed only when a file is attached (`IF: Has File?`).\n\n**IF: Slack File?** — routes correctly by trigger source:\n- Slack file → HTTP Request (authenticated Slack download) → Parse Spreadsheet\n- Form file → Parse Spreadsheet directly (binary already attached)\n\n**Prepare Rows** — detects domain column, handles header-as-data edge cases.\n\n**Loop (batches of 15)** → HTTP ping each domain → Evaluate:\n- `TRUE` — website responding\n- `UNKNOWN` — timeout (passes through)\n- `FALSE` — DNS dead\n\n`Build Final CSV` collects all rows with domain check results.",
+        "height": 260,
+        "width": 500,
+        "color": 3
+      },
+      "id": "57ba0915-13d9-4fe6-ad2f-d0ef30f34c6e",
+      "name": "Note: CSV Path",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -3904,
+        -1600
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 🔍 LUSHA CRITERIA PATH\nOnly runs when ICP criteria are pasted into the message.\n\n**Parse ICP From Slack** — AI converts natural language into a Lusha filter payload.\n**Sanitize Lusha Payload** — strips any keys Lusha doesn't accept (prevents 400 errors).\n**Lusha Search** → get company IDs → **Lusha Enrich** → full firmographic data.\n\n**Flatten For CSV1** outputs only 4 fields:\n`company_name` · `domain` · `website` · `linkedin_url` (+ `row_id`).\nAll other Lusha firmographic fields are discarded — the sub-workflow only needs these identifiers to find/create the Salesforce account via Clay.\n\nNo results → Slack notice: criteria too narrow.",
+        "height": 280,
+        "width": 500,
+        "color": 5
+      },
+      "id": "a5247da1-6f1b-4f44-bd7a-13b9530a9ed7",
+      "name": "Note: Lusha Path",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -5392,
+        -512
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 🔀 MERGE + CALL SUB-WORKFLOW\nResults from the CSV path and Lusha criteria path are **appended** together.\n\n**Deduplicate** — by Salesforce ID → domain → company name.\n\n**Call Sub-Workflow** — passes all rows to `My Sub-Workflow 2` which handles:\nSalesforce lookup → website validation → AI research → Clay creation.\n\nSub-workflow returns enriched rows with SF IDs, status, LinkedIn, confidence.",
+        "height": 246,
+        "width": 520,
+        "color": 6
+      },
+      "id": "6b205d5f-88c0-4b8c-aac5-eb695083cfae",
+      "name": "Note: Merge & Sub-WF",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -2016,
+        -864
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 📤 OUTPUT\n**Prepare Output File** — maps enriched data to clean CSV columns (20 columns, no internal `_` fields).\n**Summarise Run** — counts per status, flags high error rates.\n**IF: Escalate?** — if error rate > 20 % or > 5 technical errors → Slack alert.\n\n**Routing:**\n- Slack trigger → upload CSV as file in thread\n- Form trigger → email CSV as attachment\n\n**Parent Companies** extracted to a separate CSV for re-targeting.",
+        "height": 250,
+        "width": 480,
+        "color": 4
+      },
+      "id": "25a0919c-bcce-4828-96cd-5e8887fa5064",
+      "name": "Note: Output",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1168,
+        -1120
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{$json.files[0].url_private_download}}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "slackApi",
+        "options": {
+          "response": {
+            "response": {
+              "responseFormat": "file",
+              "outputPropertyName": "file_0"
+            }
+          }
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -4688,
+        -624
+      ],
+      "id": "5dc1a36e-fc68-4f8e-84a1-5d5818096c5b",
+      "name": "HTTP Request",
+      "credentials": {
+        "slackApi": {
+          "id": "gHVA0LYQyhe0Egza",
+          "name": "slack Auto Profile  Builder"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Flatten all rows into one standard schema before any branching.\n// Handles mixed CSV headers like Country/Region, Domain Link, City, State/Province.\n\n// Grab trigger metadata from whichever trigger ran\nlet triggerSource = 'slack';\nlet replyEmail = '';\nlet inputMode = 'csv_only';\n\ntry {\n  const slack = $('Parse Slack Inputs').first();\n  if (slack && slack.json) {\n    triggerSource = slack.json._triggerSource || 'slack';\n    replyEmail = slack.json._replyEmail || '';\n    inputMode = slack.json._inputMode || 'csv_only';\n  }\n} catch (e) {}\n\ntry {\n  const form = $('Parse Form Inputs').first();\n  if (form && form.json && form.json._triggerSource === 'form') {\n    triggerSource = 'form';\n    replyEmail = form.json._replyEmail || '';\n    inputMode = form.json._inputMode || 'csv_only';\n  }\n} catch (e) {}\n\nfunction clean(v) {\n  return v === undefined || v === null ? '' : String(v).trim();\n}\n\nfunction normKey(k) {\n  return String(k || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n}\n\nfunction isLinkedIn(v) {\n  return /linkedin\\.com/i.test(clean(v));\n}\n\nfunction isWebsiteLike(v) {\n  const s = clean(v);\n  if (!s || s.toUpperCase() === 'NOT FOUND') return false;\n  return /^https?:\\/\\//i.test(s) || /^[a-z0-9.-]+\\.[a-z]{2,}(\\/.*)?$/i.test(s);\n}\n\nfunction looksLikeCompanyName(v) {\n  const s = clean(v);\n  if (!s) return false;\n  if (isLinkedIn(s) || isWebsiteLike(s)) return false;\n  if (s.length < 2) return false;\n  return /[a-z]/i.test(s);\n}\n\nfunction findBest(o, candidates) {\n  const wanted = new Set(candidates);\n\n  for (const key of Object.keys(o || {})) {\n    const nk = normKey(key);\n    if (wanted.has(nk) && clean(o[key])) return clean(o[key]);\n  }\n\n  return '';\n}\n\nfunction inferWebsite(o, fallbackUrl) {\n  const direct = findBest(o, [\n    'website',\n    'companywebsite',\n    'web',\n    'site',\n    'url',\n    'companyurl',\n    'domain',\n    'domainlink',\n    'websitelink',\n    'companydomain',\n    'homepage'\n  ]);\n\n  if (isWebsiteLike(direct)) return clean(direct);\n\n  for (const [k, v] of Object.entries(o || {})) {\n    const nk = normKey(k);\n    const val = clean(v);\n\n    if ([\n      'country',\n      'countryregion',\n      'region',\n      'city',\n      'stateprovince',\n      'address',\n      'postalcode',\n      'employees',\n      'salesusdmillion',\n      'tier',\n      'packagingtype'\n    ].includes(nk)) continue;\n\n    if (isLinkedIn(val)) continue;\n    if (isWebsiteLike(val)) return val;\n  }\n\n  return clean(fallbackUrl || '');\n}\n\nfunction inferLinkedIn(o) {\n  const direct = findBest(o, [\n    'linkedin',\n    'linkedinurl',\n    'companylinkedin',\n    'linkedinprofile',\n    'linkedincompanyurl',\n    'linkedincompany'\n  ]);\n\n  if (isLinkedIn(direct)) return clean(direct);\n\n  for (const [, v] of Object.entries(o || {})) {\n    const val = clean(v);\n    if (isLinkedIn(val)) return val;\n  }\n\n  return '';\n}\n\nfunction inferAccountName(o) {\n  const direct = findBest(o, [\n    'accountname',\n    'company',\n    'companyname',\n    'name',\n    'organization',\n    'organisation',\n    'organizationname',\n    'organisationname',\n    'legalname',\n    'businessname'\n  ]);\n\n  if (looksLikeCompanyName(direct)) return clean(direct);\n\n  for (const [k, v] of Object.entries(o || {})) {\n    const nk = normKey(k);\n    const val = clean(v);\n\n    if ([\n      'slno',\n      'website',\n      'companywebsite',\n      'web',\n      'site',\n      'url',\n      'companyurl',\n      'domain',\n      'domainlink',\n      'linkedin',\n      'linkedinurl',\n      'companylinkedin',\n      'linkedinprofile',\n      'country',\n      'countryregion',\n      'hqcountry',\n      'locationcountry',\n      'region',\n      'city',\n      'stateprovince',\n      'address',\n      'postalcode',\n      'rowid',\n      'id',\n      'notes',\n      'packagingtype',\n      'iscustomer',\n      'locationtype',\n      'parentcompanyname',\n      'ownershiptype',\n      'salesusdmillion',\n      'tier',\n      'employees'\n    ].includes(nk)) continue;\n\n    if (looksLikeCompanyName(val)) return val;\n  }\n\n  return '';\n}\n\nfunction inferCountry(o) {\n  return findBest(o, [\n    'country',\n    'countryregion',\n    'countryorregion',\n    'hqcountry',\n    'companycountry',\n    'locationcountry',\n    'billingcountry'\n  ]);\n}\n\nfunction inferCity(o) {\n  return findBest(o, [\n    'city',\n    'town',\n    'locationcity',\n    'billingcity',\n    'hqcity'\n  ]);\n}\n\nfunction inferStateProvince(o) {\n  return findBest(o, [\n    'state',\n    'province',\n    'stateprovince',\n    'stateorprovince',\n    'regionstate',\n    'administrativearea'\n  ]);\n}\n\nfunction inferAddress(o) {\n  return findBest(o, [\n    'address',\n    'street',\n    'streetaddress',\n    'addressline1',\n    'locationaddress'\n  ]);\n}\n\nfunction inferPostalCode(o) {\n  return findBest(o, [\n    'postalcode',\n    'postcode',\n    'zipcode',\n    'zip',\n    'locationpostalcode'\n  ]);\n}\n\nfunction inferRegion(o) {\n  return findBest(o, [\n    'region',\n    'salesregion',\n    'marketregion'\n  ]);\n}\n\nfunction inferDomain(o, website) {\n  const direct = findBest(o, [\n    'domain',\n    'cleandomain',\n    'websitedomain',\n    'domainlink'\n  ]);\n\n  const source = direct || website;\n  const s = clean(source);\n\n  if (!s || s.toUpperCase() === 'NOT FOUND') return '';\n\n  return s\n    .replace(/^https?:\\/\\//i, '')\n    .replace(/^www\\./i, '')\n    .split('/')[0]\n    .split('?')[0]\n    .split('#')[0]\n    .replace(/:\\d+$/, '');\n}\n\nfunction buildUrl(website) {\n  const w = clean(website);\n  if (!w || w.toUpperCase() === 'NOT FOUND') return '';\n  return /^https?:\\/\\//i.test(w) ? w : 'https://' + w;\n}\n\nreturn $input.all().map((item, index) => {\n  const source = item.json || {};\n  const o = source.original || source;\n\n  const website = inferWebsite(o, source._url || '');\n  const linkedin = inferLinkedIn(o);\n  const accountName = inferAccountName(o);\n  const country = inferCountry(o);\n  const city = inferCity(o);\n  const stateProvince = inferStateProvince(o);\n  const address = inferAddress(o);\n  const postalCode = inferPostalCode(o);\n  const region = inferRegion(o);\n  const domain = inferDomain(o, website);\n\n  return {\n    json: {\n      row_id: clean(o.row_id || source.row_id || index + 1),\n\n      'Account Name': accountName,\n      'Website': website || '',\n      'Domain': domain,\n      'LinkedIn URL': linkedin,\n      'Country': country,\n\n      // Added fields\n      'City': city,\n      'State/Province': stateProvince,\n      'Address': address,\n      'Postal Code': postalCode,\n      'Region': region,\n\n      _url: buildUrl(website),\n      _domainKey: clean(source._domainKey || ''),\n      _source: clean(o._source || source._source || 'csv'),\n      _triggerSource: triggerSource,\n      _replyEmail: replyEmail,\n      _inputMode: inputMode\n    }\n  };\n});"
+      },
+      "id": "0f763621-f415-41c5-859a-eb231a7976d9",
+      "name": "Flatten Rows",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4080,
+        -448
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 100,
+        "options": {}
+      },
+      "id": "a28352b1-3a27-4c7c-acec-d8c0b5cad7cc",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -3632,
+        -592
+      ]
+    },
+    {
+      "parameters": {
+        "method": "HEAD",
+        "url": "={{ $json._url || 'https://n8n-placeholder-no-domain.invalid' }}",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "redirect": {
+            "redirect": {
+              "maxRedirects": 5
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "id": "23c5e9f3-8249-4f96-9e4f-9e946fdfe9b4",
+      "name": "Check Website",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -3408,
+        -928
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const row = $('Loop Over Items').item.json || {};\nconst d = $json || {};\n\nconst store = $getWorkflowStaticData('global');\nconst execKey = 'data_' + $execution.id;\nstore[execKey] = store[execKey] || [];\n\nconst DNS_CODES = new Set(['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL', 'EAI_NONAME', 'NXDOMAIN']);\nconst TIMEOUT_CODES = new Set(['ETIMEDOUT', 'ESOCKETTIMEDOUT', 'ECONNABORTED', 'ETIME']);\nconst NET_CODES = new Set(['EHOSTUNREACH', 'ENETUNREACH', 'ENETDOWN']);\n\nfunction finish(domain_working, domain_status) {\n  const out = {\n    ...row,\n    domain_working,\n    domain_status,\n    _websiteStatusCode: d.statusCode || '',\n    _websiteErrorCode: String(d.code ?? d.error?.code ?? d.cause?.code ?? ''),\n  };\n\n  store[execKey].push(out);\n  return { json: out };\n}\n\n// Any HTTP status means the domain responded = TRUE\nif (typeof d.statusCode === 'number') {\n  return finish('TRUE', 'responded_' + d.statusCode);\n}\n\nconst errorCode = String(d.code ?? d.error?.code ?? d.cause?.code ?? '');\nconst dump = JSON.stringify(d).toLowerCase();\nconst msg = String(d.message || '').toLowerCase();\n\n// Definite bad website\nif (\n  DNS_CODES.has(errorCode) ||\n  dump.includes('enotfound') ||\n  dump.includes('getaddrinfo')\n) {\n  return finish('FALSE', 'dns_not_found');\n}\n\nif (\n  errorCode === 'ECONNREFUSED' ||\n  dump.includes('econnrefused')\n) {\n  return finish('FALSE', 'connection_refused');\n}\n\nif (\n  NET_CODES.has(errorCode) ||\n  dump.includes('network unreachable')\n) {\n  return finish('FALSE', 'network_unreachable');\n}\n\nif (\n  errorCode === 'ERR_INVALID_URL' ||\n  dump.includes('invalid url') ||\n  dump.includes('only absolute')\n) {\n  return finish('FALSE', 'invalid_url_format');\n}\n\n// Unclear but not definitely dead = pass through\nif (\n  TIMEOUT_CODES.has(errorCode) ||\n  dump.includes('etimedout') ||\n  dump.includes('timeout') ||\n  msg.includes('timeout')\n) {\n  return finish('UNKNOWN', 'timeout_verify_manually');\n}\n\nif (\n  errorCode === 'ECONNRESET' ||\n  dump.includes('econnreset')\n) {\n  return finish('UNKNOWN', 'connection_reset_verify_manually');\n}\n\n// Fallback = still pass through\nreturn finish('UNKNOWN', errorCode ? 'net_error_' + errorCode : 'check_failed_verify_manually');"
+      },
+      "id": "2e8dcb3a-092c-410a-b8ad-7357fa295877",
+      "name": "Evaluate Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3184,
+        -832
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nconst execKey = 'data_' + $execution.id;\nconst allItems = store[execKey] || [];\ndelete store[execKey]; // clean up memory\n\n// Guard: log what we found for debugging\nconsole.log(`Collector: found ${allItems.length} items in store key ${execKey}`);\n\nif (!allItems.length) {\n  return [{\n    json: {\n      _error: 'No rows processed. Check the loop branch and upstream filtering.',\n      _execKey: execKey,\n      _hint: 'Verify this node is on the Done branch of Loop Over Items, not the loop branch.'\n    }\n  }];\n}\n\nconst sorted = [...allItems].sort(\n  (a, b) => Number(a.row_id ?? 0) - Number(b.row_id ?? 0)\n);\n\nconst seen = new Set();\nconst out = [];\n\nfor (const row of sorted) {\n  const key = String(row.row_id ?? '');\n  if (!key || seen.has(key)) continue;\n  seen.add(key);\n\n  const { row_id, ...rest } = row;\n  out.push({ json: rest });\n}\n\n// Safety: never return empty array (n8n Code node requires at least 1 item)\nif (!out.length) {\n  return [{\n    json: {\n      _error: 'All rows were duplicates or had no row_id.',\n      _totalFound: allItems.length\n    }\n  }];\n}\n\nreturn out;"
+      },
+      "id": "91415314-a9db-4e17-aba4-560c6f6c7869",
+      "name": "Build Final CSV",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3408,
+        -736
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "ae6496be-71b3-4fbd-a9f1-1959bc74ddab",
+              "leftValue": "={{ $json._url }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -3856,
+        -448
+      ],
+      "id": "2c97664d-e16b-4b9d-8e7b-95a04088fbde",
+      "name": "If1"
+    },
+    {
+      "parameters": {
+        "jsCode": "return $input.all().map(item => ({\n  json: {\n    ...item.json,\n    domain_working: 'UNKNOWN',\n    domain_status: 'no_domain_in_source'\n  }\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3408,
+        -320
+      ],
+      "id": "88361de9-4075-480d-b1d8-24688dbe2727",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "batchSize": 100,
+        "options": {
+          "reset": false
+        }
+      },
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -2288,
+        -1152
+      ],
+      "id": "dab0cb8e-5a26-4751-b03d-badd750406db",
+      "name": "Loop Over Items1"
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst store = $getWorkflowStaticData('global');\nconst hasPending = store.pendingLusha != null;\nconst text = (item.text || item.slackText || '').trim();\n\n// Detect combined \"{json} N\" or \"N {json}\" pattern so the user can bypass\n// the two-step flow when stored state is lost or was never set.\nlet _isDirectLushaMode = false;\nlet _directLushaPayload = null;\nlet _directLushaCount = 0;\nconst jnMatch = text.match(/^(\\{[\\s\\S]*\\})\\s+(\\d+)$/) ||\n                text.match(/^(\\d+)\\s+(\\{[\\s\\S]*\\})$/);\nif (jnMatch) {\n  const isJsonFirst = text.startsWith('{');\n  const jsonPart = isJsonFirst ? jnMatch[1] : jnMatch[2];\n  const numPart  = isJsonFirst ? jnMatch[2] : jnMatch[1];\n  try {\n    _directLushaPayload = JSON.parse(jsonPart);\n    _directLushaCount   = parseInt(numPart, 10);\n    _isDirectLushaMode  = !!_directLushaPayload && _directLushaCount > 0;\n  } catch {}\n}\n\nconst isPureNumber = /^\\d+$/.test(text) || text.toLowerCase() === 'all';\nreturn [{ json: {\n  ...item,\n  _isLushaCountReply: (hasPending && isPureNumber) || _isDirectLushaMode,\n  _isDirectLushaMode,\n  _directLushaPayload,\n  _directLushaCount\n} }];"
+      },
+      "id": "a8ee4ed4-ca7d-4e53-b2be-925f07137a5d",
+      "name": "Check: Lusha Reply?",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -5776,
+        -736
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "lusha-reply-cond-001",
+              "leftValue": "={{ $json._isLushaCountReply }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4d5dfcdc-8cc3-4b7c-9675-5767aa3cd3f6",
+      "name": "IF: Lusha Count Reply?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -5552,
+        -736
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nconst store = $getWorkflowStaticData('global');\nconst text = (item.text || item.slackText || '').trim().toLowerCase();\n\n// DIRECT MODE: user sent \"{json} N\" — fetch all pages from scratch,\n// no stored state required. Avoids fragile two-step flow.\nif (item._isDirectLushaMode && item._directLushaPayload) {\n  const directPayload = item._directLushaPayload;\n  const desired = Math.min(item._directLushaCount || 50, 10000);\n  const pagesNeeded = Math.ceil(desired / 50);\n  // Store in pendingLusha so Aggregate Lusha Pages can read _desired and totalResults.\n  // firstBatch is empty — all results come via Collect Page.\n  store.pendingLusha = {\n    payload: directPayload,\n    firstBatch: [],\n    totalResults: desired,\n    _desired: desired\n  };\n  const items = [];\n  for (let p = 0; p < pagesNeeded; p++) {\n    items.push({ json: {\n      _lushaPage: p,\n      _desired: desired,\n      lushaPayload: { ...directPayload, pages: { page: p, size: 50 } }\n    }});\n  }\n  return items;\n}\n\n// NORMAL MODE: null-safe guard — pendingLusha may have expired between executions.\nconst pending = store.pendingLusha;\nif (!pending) {\n  return [{ json: {\n    _noMorePages: true,\n    _desired: 50,\n    _error: 'no_pending_lusha_context — resend criteria with a count, e.g. {\\\"filters\\\":{...}} 100'\n  } }];\n}\n\nconst MAX_LUSHA = 10000;\nconst desired = text === 'all'\n  ? Math.min(pending.totalResults, MAX_LUSHA)\n  : Math.min(parseInt(text, 10) || 50, pending.totalResults, MAX_LUSHA);\n\n// Store desired count on pending so Aggregate can read it\npending._desired = desired;\n\nconst pagesNeeded = Math.ceil(desired / 50);\n\nif (pagesNeeded <= 1) {\n  // Page 0 already fetched — no extra pages needed\n  return [{ json: { _noMorePages: true, _desired: desired } }];\n}\n\n// Output one item per additional page (pages 1 to N-1)\nconst items = [];\nfor (let p = 1; p < pagesNeeded; p++) {\n  items.push({ json: {\n    _lushaPage: p,\n    _desired: desired,\n    lushaPayload: { ...pending.payload, pages: { page: p, size: 50 } }\n  }});\n}\nreturn items;"
+      },
+      "id": "a68aab8b-7a1c-483c-990e-32407604bb43",
+      "name": "Calculate Lusha Pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4304,
+        -1136
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "need-pages-cond-001",
+              "leftValue": "={{ $json._noMorePages }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5709d0ca-1460-474d-90a6-203d1dfbd106",
+      "name": "IF: Need More Pages?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -4080,
+        -1136
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "reset": false
+        }
+      },
+      "id": "b4c226d2-b75e-474d-b475-d973e84005db",
+      "name": "Loop: Fetch Pages",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -3856,
+        -1136
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.lusha.com/prospecting/company/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "contentType": "raw",
+        "rawContentType": "application/json",
+        "body": "={{ JSON.stringify($json.lushaPayload) }}",
+        "options": {}
+      },
+      "id": "d4401a90-fcf6-48f1-9387-e9436aa7f4ac",
+      "name": "Lusha: Fetch Page",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -3632,
+        -1360
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "HFoWbE8hjQqJordk",
+          "name": "api_key"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nconst pageKey = 'lusha_extra_' + $execution.id;\nconst companies = $input.first().json.data || $input.first().json.companies || [];\nstore[pageKey] = store[pageKey] || [];\nstore[pageKey].push(...companies);\n// Return the original page-request item so loop can continue\nreturn $input.all().map(item => ({ json: item.json }));"
+      },
+      "id": "f44deff4-e025-4307-b1ce-59803ddfb93c",
+      "name": "Collect Page",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3408,
+        -1360
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nconst pending = store.pendingLusha || {};\nconst pageKey = 'lusha_extra_' + $execution.id;\nconst desired = pending._desired || 50;\n\nconst firstBatch = pending.firstBatch || [];\nconst extraPages = store[pageKey] || [];\ndelete store[pageKey];\ndelete store.pendingLusha;\n\nconst allCompanies = [...firstBatch, ...extraPages].slice(0, desired);\n\nreturn [{ json: {\n  companies:    allCompanies,\n  totalResults: pending.totalResults || allCompanies.length,\n  found:        allCompanies.length\n} }];"
+      },
+      "id": "b1d86cf3-ee92-4118-a615-09026f7fbf69",
+      "name": "Aggregate Lusha Pages",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3632,
+        -1168
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $input.first().json;\nconst searchResult = $('Lusha Search Companies').first().json;\nconst normalized = $('Normalize Slack Message1').first().json;\nconst store = $getWorkflowStaticData('global');\n\n// Pull the sanitised Lusha payload directly from Attach Payload1,\n// so this doesn't depend on Extract IDs propagating it correctly.\nlet payload = {};\ntry {\n  payload = $('Attach Payload1').first().json.lushaPayload || {};\n} catch (e) {\n  payload = ctx.lushaPayload || {};\n}\n\nconst triggerSource = normalized._triggerSource || ctx._triggerSource || 'slack';\nconst replyEmail = normalized._replyEmail || ctx._replyEmail || '';\n\nstore.pendingLusha = {\n  payload: payload,\n  firstBatch: searchResult.data || searchResult.companies || [],\n  totalResults: ctx.totalResults || 0,\n  slackThread: normalized.slackThreadTs || '',\n};\n\nstore.emailRunContext = { triggerSource, replyEmail };\n\n// ----- Human-readable summary of the parsed criteria -----\nconst include = payload?.filters?.companies?.include || {};\nconst exclude = payload?.filters?.companies?.exclude || {};\n\nconst parts = [];\n\nif (Array.isArray(include.locations) && include.locations.length) {\n  const locs = include.locations.map(l => {\n    const pieces = [l.city, l.state, l.country].filter(Boolean);\n    return pieces.join(', ');\n  }).filter(Boolean);\n  if (locs.length) parts.push(`*HQ:* ${locs.join(' · ')}`);\n}\n\nif (Array.isArray(include.companyLocations) && include.companyLocations.length) {\n  const locs = include.companyLocations.map(l => {\n    const pieces = [l.city, l.state, l.country].filter(Boolean);\n    return pieces.join(', ');\n  }).filter(Boolean);\n  if (locs.length) parts.push(`*Offices:* ${locs.join(' · ')}`);\n}\n\nif (include.employeesInLinkedIn) {\n  const { min, max } = include.employeesInLinkedIn;\n  if (min && max) parts.push(`*Employees:* ${min}–${max}`);\n  else if (min) parts.push(`*Employees:* ${min}+`);\n  else if (max) parts.push(`*Employees:* up to ${max}`);\n}\n\nif (Array.isArray(include.sizes) && include.sizes.length) {\n  const bands = include.sizes.map(s => {\n    if (s.min && s.max) return `${s.min}–${s.max}`;\n    if (s.min) return `${s.min}+`;\n    return '';\n  }).filter(Boolean);\n  if (bands.length) parts.push(`*Size bands:* ${bands.join(', ')}`);\n}\n\nif (Array.isArray(include.mainIndustriesIds) && include.mainIndustriesIds.length) {\n  parts.push(`*Industry IDs:* ${include.mainIndustriesIds.join(', ')}`);\n}\n\nif (Array.isArray(include.technologies) && include.technologies.length) {\n  const names = include.technologies.map(t => typeof t === 'string' ? t : (t && t.name) || '').filter(Boolean);\n  if (names.length) parts.push(`*Tech:* ${names.join(', ')}`);\n}\n\nif (Array.isArray(include.revenues) && include.revenues.length) {\n  const rev = include.revenues.map(r => {\n    if (r.min && r.max) return `$${r.min.toLocaleString()}–$${r.max.toLocaleString()}`;\n    if (r.min) return `$${r.min.toLocaleString()}+`;\n    return '';\n  }).filter(Boolean);\n  if (rev.length) parts.push(`*Revenue:* ${rev.join(', ')}`);\n}\n\nif (Array.isArray(include.intentTopics) && include.intentTopics.length) {\n  parts.push(`*Intent:* ${include.intentTopics.join(', ')}`);\n}\n\nif (include.searchText) {\n  parts.push(`*Free text:* ${include.searchText}`);\n}\n\nconst excludeParts = [];\nif (Array.isArray(exclude.locations) && exclude.locations.length) {\n  const locs = exclude.locations.map(l => [l.city, l.country].filter(Boolean).join(', ')).filter(Boolean);\n  if (locs.length) excludeParts.push(`locations ${locs.join(', ')}`);\n}\nif (Array.isArray(exclude.technologies) && exclude.technologies.length) {\n  const names = exclude.technologies.map(t => typeof t === 'string' ? t : (t && t.name) || '').filter(Boolean);\n  if (names.length) excludeParts.push(`tech ${names.join(', ')}`);\n}\nif (Array.isArray(exclude.mainIndustriesIds) && exclude.mainIndustriesIds.length) {\n  excludeParts.push(`industries ${exclude.mainIndustriesIds.join(', ')}`);\n}\nif (excludeParts.length) {\n  parts.push(`*Excluding:* ${excludeParts.join(' · ')}`);\n}\n\nconst criteriaSummary = parts.length ? parts.join('\\n') : '_No structured filters parsed._';\nconst criteriaJsonBlock = JSON.stringify(payload);\n\nreturn [{\n  json: {\n    ...ctx,\n    debug_ctx_triggerSource: ctx._triggerSource ?? null,\n    debug_normalized_triggerSource: normalized._triggerSource ?? null,\n    debug_final_triggerSource: triggerSource,\n    _triggerSource: triggerSource,\n    _replyEmail: replyEmail,\n    _criteriaSummary: criteriaSummary,\n    _criteriaJsonBlock: criteriaJsonBlock,\n    // Debug: confirm payload was pulled correctly\n    _debug_payloadKeys: Object.keys(payload),\n    _debug_includeKeys: Object.keys(include),\n  },\n}];"
+      },
+      "id": "69387787-d8aa-4712-a6e1-22efdc9e27e6",
+      "name": "Store Lusha Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2960,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "https://app.slack.com/client/T8B5VBUDQ/C0ATXUJ2E2G",
+          "mode": "url"
+        },
+        "text": "=🔍 Found *{{ $json.totalResults }}* companies matching your criteria.\n \n*Criteria parsed:*\n{{ $json._criteriaSummary }}\n \nHow many would you like to process? Reply with a number (e.g. `200`) or `all` to fetch all {{ $json.totalResults }}.\n_(Lusha fetches up to 50 per page. Max 10,000 per run.)_\n \n---\n \n💾 *To run this same search again later — or to pull more results — copy the block below and paste it into a new message with a count at the end (e.g. `{...} 200`):*\n \n```\n{{ $json._criteriaJsonBlock }}\n```",
+        "otherOptions": {
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ (() => { try { return $('Slack Trigger').first().json.event_ts || ''; } catch { return ''; } })() }}",
+              "reply_broadcast": true
+            }
+          }
+        }
+      },
+      "id": "f17cbfe9-a0b8-444e-a06f-544623507fa2",
+      "name": "Ask: How Many Companies?",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        -2352,
+        0
+      ],
+      "webhookId": "ba9c4e20-102b-4e97-9844-2287cfaed6e0",
+      "executeOnce": true,
+      "credentials": {
+        "slackApi": {
+          "id": "gHVA0LYQyhe0Egza",
+          "name": "slack Auto Profile  Builder"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "unreachable-cond-001",
+              "leftValue": "={{ $json.domain_working }}",
+              "rightValue": "FALSE",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0ea425f7-3f36-43e5-9d90-f75006da6851",
+      "name": "Split: Unreachable vs Enrichable",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -2736,
+        -1056
+      ]
+    },
+    {
+      "parameters": {
+        "options": {
+          "fileName": "={{ 'unreachable_' + $now.format('yyyy-MM-dd') + '.csv' }}"
+        }
+      },
+      "id": "d3a8dfa3-7ca5-41f9-84b2-a52c251b0b63",
+      "name": "Convert Unreachable to CSV",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        -2512,
+        -960
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "options": {
+          "channelId": "=C0ATXUJ2E2G",
+          "initialComment": "⚠️ Unreachable companies (website check failed) — excluded from enrichment.",
+          "threadTs": "={{ $('Slack Trigger').first().json.event_ts }}"
+        }
+      },
+      "id": "296bfa13-56aa-41f8-8197-1a4df939bbd6",
+      "name": "Upload Unreachable CSV to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        -2288,
+        -896
+      ],
+      "webhookId": "7ac3117f-65d3-4a01-963f-2c01dcfcc71b",
+      "credentials": {
+        "slackApi": {
+          "id": "gHVA0LYQyhe0Egza",
+          "name": "slack Auto Profile  Builder"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const ts = (() => {\n  try { return $('Slack Trigger').first().json.event_ts || ''; } catch { return ''; }\n})();\nconst items = $input.all();\nconst totalRows = items.length;\nconst totalBatches = Math.max(1, Math.ceil(totalRows / 100));\nconst runId = `agg_${$execution.id}_${Date.now()}`;\nconst aggregatorUrl = 'https://engagetech12.app.n8n.cloud/webhook/company-aggregator';\nreturn items.map((item, idx) => ({\n  json: {\n    ...item.json,\n    _slackThreadTs: item.json._slackThreadTs || ts,\n    _slackChannelId: item.json._slackChannelId || 'C0ATXUJ2E2G',\n    _triggerSource: item.json._triggerSource || 'slack',\n    _replyEmail: item.json._replyEmail || '',\n    _runId: runId,\n    _totalRows: totalRows,\n    _totalBatches: totalBatches,\n    _batchIndex: Math.floor(idx / 100),\n    _useAggregator: true,\n    _aggregatorUrl: aggregatorUrl\n  }\n}));"
+      },
+      "id": "d2abb674-b9d5-49c3-ba56-26d0d9b8cf37",
+      "name": "Stamp Slack Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2512,
+        -1152
+      ]
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "https://app.slack.com/client/T8B5VBUDQ/C0ATXUJ2E2G",
+          "mode": "url"
+        },
+        "text": "✅ All batches triggered. You'll receive one CSV per batch of 100 companies shortly.",
+        "otherOptions": {
+          "thread_ts": {
+            "replyValues": {
+              "thread_ts": "={{ $('Slack Trigger').first().json.event_ts }}"
+            }
+          }
+        }
+      },
+      "id": "c4fe3622-16b9-4e38-8d26-6854f9cd3176",
+      "name": "Notify: All Batches Sent",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        -1888,
+        -1440
+      ],
+      "webhookId": "31a2d109-ff05-47d1-855c-ff1e09fe661c",
+      "executeOnce": true,
+      "credentials": {
+        "slackApi": {
+          "id": "gHVA0LYQyhe0Egza",
+          "name": "slack Auto Profile  Builder"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "slack-file-cond-001",
+              "leftValue": "={{ $json._triggerSource }}",
+              "rightValue": "slack",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7121a5e8-1c9d-40cb-b0ca-b72ad8273ef2",
+      "name": "IF: Slack File?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -4912,
+        -576
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 🔇 MESSAGE POLICY — Only send on errors\n\nThis workflow sends Slack messages **only when something is wrong**:\n\n- ❌ No input provided → error message\n- ❌ 0 Lusha results (criteria too narrow) → notice to broaden search\n- ⚠️ Unreachable domains found → CSV of skipped companies uploaded\n- ✅ Results ready → enriched CSV uploaded to thread (silent success)\n\n**Removed:** \"Account validation started\" — was firing on every Slack trigger.\n**Removed:** \"Website check is working\" — was firing on every CSV batch loop.",
+        "height": 230,
+        "width": 450,
+        "color": 7
+      },
+      "id": "7b1c8372-5274-4c36-94f5-d75752bc0dd0",
+      "name": "Note: Message Policy",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -5920,
+        -1088
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 📝 FORM TRIGGER PATH\n\nWeb form accepts: **email** + optional **CSV file** + optional **criteria text**.\n\n**File routing fix (`IF: Slack File?`):**\nSlack files need an authenticated HTTP download (Slack URL).\nForm files already have binary data attached — no download needed.\n- Slack trigger → HTTP Request → Parse Spreadsheet\n- Form trigger → Parse Spreadsheet directly\n\n**Results delivery:**\nForm submissions are emailed to the submitter via Microsoft Outlook.\nSlack submissions upload the CSV to the thread.",
+        "height": 230,
+        "width": 460,
+        "color": 3
+      },
+      "id": "b1aedbd3-901d-4687-b153-1739aec7a300",
+      "name": "Note: Form Trigger Path",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -5776,
+        -48
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        },
+        "filters": {},
+        "options": {}
+      },
+      "id": "45dae5b3-3633-472b-a997-bb5e2ac9acb6",
+      "name": "Outlook Email Trigger",
+      "type": "n8n-nodes-base.microsoftOutlookTrigger",
+      "typeVersion": 1,
+      "position": [
+        -6224,
+        -320
+      ],
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "OIZmG35bq298dfca",
+          "name": "Microsoft Outlook OAuth2 API"
+        }
+      },
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const ev = $input.first().json;\nconst subject = (ev.subject || '').trim();\nconst body = (ev.bodyPreview || ev.body?.content || ev.bodyContent || '').replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ').trim();\nconst from = ev.from?.emailAddress?.address || ev.sender?.emailAddress?.address || '';\n\n// Detect a reply via [REQ:xxx] token in subject\nconst reqMatch = subject.match(/\\[REQ:([^\\]]+)\\]/);\nconst isReply = !!reqMatch;\nconst reqId = reqMatch ? reqMatch[1] : null;\n\n// Extract the count from the first word of the reply body\nconst firstWord = (body.split(/\\s/)[0] || '').toLowerCase().replace(/[^a-z0-9]/g, '');\nconst isNumber = /^\\d+$/.test(firstWord);\nconst isAll = ['all','yes','ja','ok','okay','confirm','start','go'].includes(firstWord);\nconst countText = isNumber ? firstWord : (isAll ? 'all' : '50');\n\nconst text = isReply ? countText : body;\n\nreturn [{ json: {\n  _triggerSource: 'email',\n  _replyEmail: from,\n  _isEmailReply: isReply,\n  _emailReqId: reqId,\n  _emailCountText: countText,\n  _hasCriteria: !isReply && body.length > 15,\n  _hasFile: false,\n  _inputMode: !isReply && body.length > 15 ? 'criteria_only' : 'none',\n  text: text,\n  subject,\n  from\n} }];"
+      },
+      "id": "f4517a44-289f-4f3f-b3fc-92d3c7e758c5",
+      "name": "Parse Email Inputs",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -6000,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "email-reply-cond-001",
+              "leftValue": "={{ $json._isEmailReply }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0ec9b98b-f4ba-44ff-a55c-62577e2fa00d",
+      "name": "IF: Email Is Reply?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -5776,
+        -320
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nconst item = $input.first().json;\nconst reqId = item._emailReqId;\nconst pendingKey = 'emailPending_' + reqId;\nconst pending = store[pendingKey];\n\nif (!pending) {\n  return [{ json: { _error: 'no_pending_email_context', _noMorePages: true, _desired: 50 } }];\n}\n\n// Restore Lusha context so Calculate Lusha Pages can use it\nstore.pendingLusha = pending.lushaContext;\n\n// Store email context for Flatten For CSV1 to set _replyEmail on each company row\nstore.emailRunContext = { triggerSource: 'email', replyEmail: pending.replyEmail };\n\n// Clean up the pending entry\ndelete store[pendingKey];\n\nconst text = item._emailCountText || '50';\n\nreturn [{ json: {\n  text: text,\n  _triggerSource: 'email',\n  _replyEmail: pending.replyEmail,\n  _isLushaCountReply: true\n} }];"
+      },
+      "id": "d68f9675-89df-4acc-bbc5-f3575133ffcb",
+      "name": "Match Email Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -5552,
+        -512
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "id": "email-trigger-cond-001",
+              "leftValue": "={{ $json._triggerSource }}",
+              "rightValue": "form",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "de53bf68-cf8a-4fc8-ba33-e3085c0c9de3",
+      "name": "IF: Trigger Is Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -2736,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nconst ctx = $input.first().json;\nconst searchResult = $('Lusha Search Companies').first().json;\nconst reqId = $execution.id;\n\nstore['emailPending_' + reqId] = {\n  lushaContext: {\n    payload:      ctx.lushaPayload,\n    firstBatch:   searchResult.data || searchResult.companies || [],\n    totalResults: ctx.totalResults || 0,\n  },\n  replyEmail: ctx._replyEmail || ''\n};\n\nreturn [{ json: {\n  ...ctx,\n  _emailReqId: reqId,\n  totalResults: ctx.totalResults || 0\n} }];"
+      },
+      "id": "fda4fb61-8234-4130-99d9-6780a88e9c88",
+      "name": "Store Email Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2512,
+        256
+      ]
+    },
+    {
+      "parameters": {
+        "toRecipients": "={{ $json._replyEmail }}",
+        "subject": "=Found {{ $json.totalResults }} companies matching your criteria [REQ:{{ $json._emailReqId }}]",
+        "bodyContent": "=Hi,\n\nYour Lusha search found {{ $json.totalResults }} companies matching your criteria (minimum 50 employees, all filters applied).\n\nReply to this email with the number of companies you want to process (e.g. \"200\") or \"all\" to fetch all {{ $json.totalResults }}.\n\nHard limits:\n- Max 50 companies per Lusha page\n- Max 10,000 accounts per run\n\nExpected processing time: approximately 2–5 minutes per 100 companies.\n\nIf you do not reply within 24 hours, this search context will expire and you will need to send your criteria again.\n\nThanks",
+        "additionalFields": {}
+      },
+      "id": "441e2db4-0ff8-46fc-aaab-d62701a6bee4",
+      "name": "Send Count Email",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        -2288,
+        256
+      ],
+      "webhookId": "da3d4007-7b2f-45fc-9e5f-c01e56468593",
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "OIZmG35bq298dfca",
+          "name": "Microsoft Outlook OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "route-err-no-input-001",
+              "leftValue": "={{ $json._triggerSource }}",
+              "rightValue": "slack",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "549cdb74-ba71-4542-9381-1ed0bbbe1d9d",
+      "name": "Route: Error No Input",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -5216,
+        -128
+      ]
+    },
+    {
+      "parameters": {
+        "toRecipients": "={{ $json._replyEmail }}",
+        "subject": "Company research — no input received",
+        "bodyContent": "Hi,\n\nYour submission did not include a CSV file or any targeting criteria.\n\nPlease resubmit with either a list of companies (CSV) or a plain-English description of the companies you want to find.\n\nThanks",
+        "additionalFields": {}
+      },
+      "id": "ff868f1a-cc77-49cd-8770-3ab84d855446",
+      "name": "Email: No Input",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        -5024,
+        -112
+      ],
+      "webhookId": "ae001111-0000-0000-0000-111111111111",
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "OIZmG35bq298dfca",
+          "name": "Microsoft Outlook OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "route-lusha-err-001",
+              "leftValue": "={{ $json._triggerSource }}",
+              "rightValue": "slack",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6388a916-8922-4360-922a-5db8b8e82adc",
+      "name": "Route: Lusha Error",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -3008,
+        -272
+      ]
+    },
+    {
+      "parameters": {
+        "toRecipients": "={{ $json._replyEmail }}",
+        "subject": "=Company research — Lusha error",
+        "bodyContent": "={{ (() => { const e = $json._lushaErrorObj || {}; const code = e.code || $json._error || ''; const s = e.httpStatus ? String(e.httpStatus) : ''; const d = e.detail || '(no details)'; const map = { 'lusha_bad_filter': 'Lusha rejected a filter (HTTP 400). A filter value was not recognised. Message: ' + d + '. Fix: use exact product names for technology filters (e.g. \"Microsoft Azure\" not \"Azure\"). If the filter looks correct, remove one filter at a time and retry.', 'lusha_bad_request': 'Lusha rejected the request (HTTP 400). Message: ' + d + '. Fix: check your criteria formatting and retry.', 'lusha_auth': 'Lusha auth failed (HTTP ' + s + '). Message: ' + d + '. Fix: ask an admin to refresh the Lusha API key.', 'lusha_not_found': 'Lusha endpoint not found (HTTP 404). Message: ' + d + '. Fix: notify an admin.', 'lusha_rate_limit': 'Lusha rate limit (HTTP 429). Message: ' + d + '. Fix: wait a minute, then retry the same criteria.', 'lusha_server_error': 'Lusha is currently down (HTTP ' + s + '). Message: ' + d + '. Fix: retry in a few minutes.', 'lusha_timeout': 'Lusha timed out. Message: ' + d + '. Fix: retry — Lusha did not respond in time.', 'no_request_id': 'Lusha returned no request ID — usually a temporary issue. Wait a few minutes and retry with the same criteria.', 'no_results': 'No companies matched your criteria — your filters are too specific. Try fewer filters, a wider location, remove the technology filter, or widen the employee range.' }; return 'Hi,\\n\\n' + (map[code] || ('Lusha error' + (s ? ' (HTTP ' + s + ')' : '') + '. Message: ' + d + '. Fix: retry in a few minutes.')) + '\\n\\nThanks'; })() }}",
+        "additionalFields": {}
+      },
+      "id": "63f38868-6f4e-438b-8bd0-9b937ee29067",
+      "name": "Email: Lusha Error",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        -2784,
+        -128
+      ],
+      "webhookId": "ae003333-0000-0000-0000-333333333333",
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "OIZmG35bq298dfca",
+          "name": "Microsoft Outlook OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "route-all-batches-001",
+              "leftValue": "={{ $json._triggerSource }}",
+              "rightValue": "slack",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1065c90b-0dbe-4da2-97a5-5d8d5a58c010",
+      "name": "Route: All Batches Sent",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -2192,
+        -1296
+      ]
+    },
+    {
+      "parameters": {
+        "toRecipients": "={{ $json._replyEmail }}",
+        "subject": "Company research — all batches queued",
+        "bodyContent": "Hi,\n\nAll batches have been triggered. You will receive one results CSV per batch of 100 companies by email shortly.\n\nThanks",
+        "additionalFields": {}
+      },
+      "id": "dce5883a-5c16-471f-a4ea-f4995f8cda32",
+      "name": "Email: All Batches Sent",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        -1872,
+        -1200
+      ],
+      "webhookId": "ae005555-0000-0000-0000-555555555555",
+      "executeOnce": true,
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "OIZmG35bq298dfca",
+          "name": "Microsoft Outlook OAuth2 API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "1V8p3x7pRlZjc0zR",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/1V8p3x7pRlZjc0zR",
+          "cachedResultName": "child workflow kind of working final"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {},
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": true
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.3,
+      "position": [
+        -2064,
+        -1104
+      ],
+      "id": "5b686b10-d56b-41d2-a203-97d7ce3bcca0",
+      "name": "Call 'child workflow kind of working final'"
+    }
+  ],
+  "pinData": {
+    "Form Trigger": [
+      {
+        "json": {
+          "Your Email": "maxmeinders2002@gmail.com",
+          "Companies document": null,
+          "Targeting Criteria": "dutch companies with between 50 and 250 people that are in rotterdam ",
+          "submittedAt": "2026-04-23T15:54:06.670+01:00",
+          "formMode": "production"
+        },
+        "pairedItem": {
+          "item": 0
+        }
+      }
+    ],
+    "Slack Trigger": [
+      {
+        "json": {
+          "type": "message",
+          "user": "U09D3J84YKG",
+          "ts": "1776978385.289459",
+          "client_msg_id": "c1a03055-58d8-4ed2-beda-a6033abdf173",
+          "text": "list of dutch companies using amazon",
+          "team": "T8B5VBUDQ",
+          "blocks": [
+            {
+              "type": "rich_text",
+              "block_id": "7R8dq",
+              "elements": [
+                {
+                  "type": "rich_text_section",
+                  "elements": [
+                    {
+                      "type": "text",
+                      "text": "list of dutch companies using amazon"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "channel": "C0ATXUJ2E2G",
+          "event_ts": "1776978385.289459",
+          "channel_type": "group"
+        },
+        "pairedItem": {
+          "item": 0
+        }
+      }
+    ]
+  },
+  "connections": {
+    "Slack Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Slack Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Slack Inputs": {
+      "main": [
+        [
+          {
+            "node": "Check: Lusha Reply?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Has Any Input?": {
+      "main": [
+        [
+          {
+            "node": "IF: Has Criteria?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "IF: Has File?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Route: Error No Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route: Error No Input": {
+      "main": [
+        [
+          {
+            "node": "Error: No Input",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email: No Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Has Criteria?": {
+      "main": [
+        [
+          {
+            "node": "Normalize Slack Message1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Criteria — Skip",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No Criteria — Skip": {
+      "main": [
+        [
+          {
+            "node": "Merge: Combined Results",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge: Combined Results": {
+      "main": [
+        [
+          {
+            "node": "Deduplicate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deduplicate Results": {
+      "main": [
+        [
+          {
+            "node": "Split: Unreachable vs Enrichable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Form Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Form Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Form Inputs": {
+      "main": [
+        [
+          {
+            "node": "IF: Has Any Input?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flatten For CSV1": {
+      "main": [
+        [
+          {
+            "node": "Merge: Combined Results",
+            "type": "main",
+            "index": 3
+          }
+        ]
+      ]
+    },
+    "Normalize Slack Message1": {
+      "main": [
+        [
+          {
+            "node": "Parse ICP From Slack1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse ICP From Slack1": {
+      "main": [
+        [
+          {
+            "node": "Merge Slack + ICP1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Slack + ICP1": {
+      "main": [
+        [
+          {
+            "node": "Attach Payload1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Payload1": {
+      "main": [
+        [
+          {
+            "node": "Lusha Search Companies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lusha Search Companies": {
+      "main": [
+        [
+          {
+            "node": "Extract IDs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract IDs": {
+      "main": [
+        [
+          {
+            "node": "No Results?1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No Results?1": {
+      "main": [
+        [
+          {
+            "node": "Route: Lusha Error",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Store Lusha Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route: Lusha Error": {
+      "main": [
+        [
+          {
+            "node": "Notice: Criteria Too Narrow",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email: Lusha Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Spreadsheet": {
+      "main": [
+        [
+          {
+            "node": "Prepare Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Rows": {
+      "main": [
+        [
+          {
+            "node": "Flatten Rows",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Has File?": {
+      "main": [
+        [
+          {
+            "node": "IF: Slack File?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "Parse Spreadsheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Flatten Rows": {
+      "main": [
+        [
+          {
+            "node": "If1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [
+          {
+            "node": "Build Final CSV",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check Website",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Website": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Results": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Final CSV": {
+      "main": [
+        [
+          {
+            "node": "Merge: Combined Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If1": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Merge: Combined Results",
+            "type": "main",
+            "index": 2
+          }
+        ]
+      ]
+    },
+    "Loop Over Items1": {
+      "main": [
+        [
+          {
+            "node": "Route: All Batches Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Call 'child workflow kind of working final'",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Route: All Batches Sent": {
+      "main": [
+        [
+          {
+            "node": "Notify: All Batches Sent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Email: All Batches Sent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check: Lusha Reply?": {
+      "main": [
+        [
+          {
+            "node": "IF: Lusha Count Reply?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Lusha Count Reply?": {
+      "main": [
+        [
+          {
+            "node": "Calculate Lusha Pages",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF: Has Any Input?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Calculate Lusha Pages": {
+      "main": [
+        [
+          {
+            "node": "IF: Need More Pages?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Need More Pages?": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Lusha Pages",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Loop: Fetch Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop: Fetch Pages": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Lusha Pages",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Lusha: Fetch Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Lusha: Fetch Page": {
+      "main": [
+        [
+          {
+            "node": "Collect Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Page": {
+      "main": [
+        [
+          {
+            "node": "Loop: Fetch Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Lusha Pages": {
+      "main": [
+        [
+          {
+            "node": "Flatten For CSV1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Lusha Context": {
+      "main": [
+        [
+          {
+            "node": "IF: Trigger Is Email?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Trigger Is Email?": {
+      "main": [
+        [
+          {
+            "node": "Store Email Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ask: How Many Companies?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Email Context": {
+      "main": [
+        [
+          {
+            "node": "Send Count Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outlook Email Trigger": {
+      "main": [
+        [
+          {
+            "node": "Parse Email Inputs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Email Inputs": {
+      "main": [
+        [
+          {
+            "node": "IF: Email Is Reply?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Email Is Reply?": {
+      "main": [
+        [
+          {
+            "node": "Match Email Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF: Has Any Input?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Match Email Context": {
+      "main": [
+        [
+          {
+            "node": "Calculate Lusha Pages",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split: Unreachable vs Enrichable": {
+      "main": [
+        [
+          {
+            "node": "Convert Unreachable to CSV",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Stamp Slack Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stamp Slack Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert Unreachable to CSV": {
+      "main": [
+        [
+          {
+            "node": "Upload Unreachable CSV to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stamp Slack Context": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Slack File?": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Parse Spreadsheet",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Call 'child workflow kind of working final'": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "781f13af-fe64-4824-b530-8bb7d7e503d8",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "e9cede33a723de861755fc4c3b19745bba65cbc53a84a89eef946fc41c7f58e4"
+  },
+  "id": "cnnwnQm9Q6RQYHfW",
+  "tags": []
+}

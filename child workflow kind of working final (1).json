@@ -1,0 +1,2436 @@
+{
+  "name": "child workflow kind of working final",
+  "nodes": [
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "id": "8e2f27a2-60d7-433a-ac3d-b7e3fe78f8fd",
+      "name": "When Executed by Another Workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -6080,
+        976
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v2: Stamp _rowIndex on every row so Project Output Columns can restore input\n// order after parallel batching, and ensure each row has a stable sort key.\n// Mother v2 also stamps _rowIndex; this node is idempotent.\nreturn $input.all().map((item, idx) => ({\n  json: { ...item.json, _rowIndex: (item.json && item.json._rowIndex != null) ? item.json._rowIndex : idx }\n}));\n"
+      },
+      "id": "afb11ba4-f231-48cd-b0cd-b46ff29fa46d",
+      "name": "Stamp Row Index",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -5808,
+        960
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// v2: Dedupe By Domain (batch-local). Groups rows by normalized host so Clay\n// and Salesforce are called once per unique company per batch. Preserves every\n// input row via _inputSiblings so Project Output Columns can expand back to 1:1\n// with the original input.\nfunction stripToHost(input) {\n  let v = String(input || '').trim().toLowerCase();\n  if (!v) return '';\n  v = v.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '');\n  return v.split('/')[0].split('?')[0].split('#')[0].replace(/:\\d+$/, '').trim();\n}\nfunction rootDomain(host) {\n  const h = stripToHost(host);\n  if (!h || /^\\d{1,3}(\\.\\d{1,3}){3}$/.test(h)) return h;\n  const parts = h.split('.').filter(Boolean);\n  if (parts.length <= 2) return h;\n  const s2 = new Set(['co.uk','org.uk','ac.uk','com.au','net.au','co.jp']);\n  const last2 = parts.slice(-2).join('.');\n  const last3 = parts.slice(-3).join('.');\n  return (s2.has(last2) && parts.length >= 3) ? last3 : last2;\n}\nfunction canonLI(input) {\n  let s = String(input || '').trim().toLowerCase();\n  if (!s) return '';\n  s = s.replace(/^https?:\\/\\//, '').replace(/^www\\./, '');\n  const m = s.match(/linkedin\\.com\\/company\\/([^/?#]+)/i);\n  return (m && m[1]) ? m[1].replace(/\\/+$/, '') : '';\n}\n\nconst items = $input.all();\nconst groups = new Map();\n\nfor (const it of items) {\n  const row = (it && it.json) ? it.json : {};\n  const domainKey = rootDomain(row.Domain || row.Website || '');\n  const liKey = canonLI(row['LinkedIn URL']);\n  const nameKey = String(row['Account Name'] || '').trim().toLowerCase();\n  const key = domainKey ? 'd:' + domainKey\n             : liKey ? 'li:' + liKey\n             : nameKey ? 'n:' + nameKey\n             : 'r:' + (row._rowIndex != null ? row._rowIndex : Math.random());\n\n  if (!groups.has(key)) groups.set(key, []);\n  groups.get(key).push(row);\n}\n\nfunction originalOnly(row) {\n  const out = {};\n  for (const [k, v] of Object.entries(row || {})) {\n    if (!k) continue;\n    if (k.startsWith('_')) continue;\n    out[k] = v;\n  }\n  return out;\n}\n\nconst out = [];\nfor (const siblings of groups.values()) {\n  const lead = siblings[0];\n  out.push({\n    json: {\n      ...lead,\n      _inputSiblings: siblings.map(s => ({\n        _rowIndex: s._rowIndex != null ? s._rowIndex : null,\n        originalInput: originalOnly(s)\n      }))\n    }\n  });\n}\nreturn out;\n"
+      },
+      "id": "de8b2dbd-abec-4be0-8e46-e339795d8a4f",
+      "name": "Dedupe By Domain",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -5696,
+        960
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "e835df9f-1b5f-4828-8355-8fd98587d6f7",
+      "name": "Loop Over Items",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -5536,
+        960
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Merged: Detect Input + Build Smart SF Query\n// Keeps existing logic intact, adds website check state so downstream can skip broken domains\nconst row = $input.item.json;\n\nconst rawName     = String(row['Account Name'] || row.company_name || '').trim();\nconst rawWebsite  = String(row['Website']      || row.website      || '').trim();\nconst rawDomain   = String(row['Domain']       || row.domain       || '').trim();\nconst rawCountry  = String(row['Country']      || row.country      || '').trim();\nconst rawLinkedin = String(row['LinkedIn URL'] || row.linkedin_url || row['LinkedIn'] || '').trim();\n\nfunction normalizeCompanyName(input) {\n  let s = String(input || '').trim();\n  const suffixes = [\n    /\\s*&\\s*co\\.?\\s*kg\\.?$/i,\n    /\\s*,?\\s*\\b(n\\.?\\s*v\\.?|b\\.?\\s*v\\.?|gmbh|ltd|limited|llc|inc\\.?|corp\\.?|corporation|plc|ag|sa|s\\.a\\.|sas|oy|ab|kg|holding|group)\\b\\.?\\s*$/i\n  ];\n  for (let i = 0; i < 3; i++) {\n    for (const rx of suffixes) s = s.replace(rx, '');\n  }\n  return s.replace(/[.,\\s]+$/g, '').trim();\n}\n\nfunction stripToHost(input) {\n  let v = String(input || '').trim().toLowerCase();\n  if (!v) return '';\n  v = v.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '');\n  return v\n    .split('/')[0]\n    .split('?')[0]\n    .split('#')[0]\n    .replace(/:\\d+$/, '')\n    .trim();\n}\n\nfunction rootDomain(host) {\n  const h = stripToHost(host);\n  if (!h || /^\\d{1,3}(\\.\\d{1,3}){3}$/.test(h)) return h;\n\n  const parts = h.split('.').filter(Boolean);\n  if (parts.length <= 2) return h;\n\n  const s2 = new Set(['co.uk','org.uk','ac.uk','com.au','net.au','co.jp']);\n  const last2 = parts.slice(-2).join('.');\n  const last3 = parts.slice(-3).join('.');\n  return (s2.has(last2) && parts.length >= 3) ? last3 : last2;\n}\n\nfunction canonLI(input) {\n  let s = String(input || '').trim().toLowerCase();\n  if (!s) return '';\n  s = s.replace(/^https?:\\/\\//, '').replace(/^www\\./, '');\n  const m = s.match(/linkedin\\.com\\/company\\/([^/?#]+)/i);\n  if (!m || !m[1]) return '';\n  const slug = decodeURIComponent(m[1]).trim().replace(/\\/+$/, '');\n  return slug ? 'https://www.linkedin.com/company/' + slug : '';\n}\n\nfunction esc(s) {\n  return String(s || '').replace(/'/g, \"\\\\'\");\n}\n\nconst countryMap = {\n  netherlands: 'nl', belgium: 'be', sweden: 'se', germany: 'de',\n  france: 'fr', 'united kingdom': 'uk', uk: 'uk',\n  'united states': 'us', usa: 'us', us: 'us'\n};\n\nconst cleanName     = normalizeCompanyName(rawName);\nconst cleanDomain   =\n  rootDomain(rawWebsite) ||\n  rootDomain(rawDomain) ||\n  ((/^[a-z0-9.-]+\\.[a-z]{2,}$/i.test(rawName)) ? rootDomain(rawName) : '') ||\n  '';\nconst cleanCountry  = rawCountry.trim();\nconst serperGl      = countryMap[cleanCountry.toLowerCase()] || '';\nconst cleanLinkedin = canonLI(rawLinkedin);\n\n// Website check state: working | broken | unknown\nconst websiteStatusCode = row._websiteStatusCode ?? null;\nconst websiteErrorCode  = row._websiteErrorCode ?? '';\nconst domainWorking     = String(row.domain_working || '').trim().toLowerCase();\nconst domainStatus      = String(row.domain_status || '').trim().toLowerCase();\n\nlet websiteState = 'unknown';\n\nif (domainWorking === 'true' || websiteStatusCode === 200 || domainStatus === 'responded_200') {\n  websiteState = 'working';\n} else if (\n  domainWorking === 'false' ||\n  !!websiteErrorCode ||\n  (websiteStatusCode && Number(websiteStatusCode) >= 400)\n) {\n  websiteState = 'broken';\n}\n\n// Build Salesforce SOQL\nconst clauses = [];\n\nif (cleanLinkedin) {\n  const m = cleanLinkedin.match(/linkedin\\.com\\/company\\/([^\\ /?#]+)/i);\n  const slug = (m && m[1]) ? m[1] : '';\n  if (slug) {\n    clauses.push(`LinkedIn_Company_URL__c LIKE '%/company/${esc(slug)}%'`);\n  }\n}\n\nif (cleanDomain) {\n  clauses.push(`Website LIKE 'https://${esc(cleanDomain)}%'`);\n  clauses.push(`Website LIKE 'http://${esc(cleanDomain)}%'`);\n  clauses.push(`Website LIKE 'https://www.${esc(cleanDomain)}%'`);\n  clauses.push(`Website LIKE 'http://www.${esc(cleanDomain)}%'`);\n  clauses.push(`Website LIKE '%${esc(cleanDomain)}%'`);\n}\n\nif (cleanName) {\n  clauses.push(`Name = '${esc(cleanName)}'`);\n}\n\nconst where = clauses.length\n  ? `WHERE (${clauses.join(' OR ')})`\n  : `WHERE Id = ''`;\n\nconst soql = `\nSELECT Id, Name, Website, DEFAULT_CONTACT_ID__c, CaseSafe_Account_ID__c,\n       Number_Of_Employees_On_LinkedIn__c, Linkedin_Employee_Bracket__c,\n       Sector_Grouping__c, Engagement_Score__c, LinkedIn_Company_URL__c,\n       Last_Account_AI_Research_Update__c\nFROM Account\n${where}\nLIMIT 1\n`.trim();\n\nconst queryParts = [];\nif (cleanName)    queryParts.push(`\"${cleanName}\"`);\nif (cleanDomain)  queryParts.push(`\"${cleanDomain}\"`);\nif (cleanCountry) queryParts.push(`\"${cleanCountry}\"`);\nqueryParts.push('site:linkedin.com/company/');\n\nconst result = {\n  ...row,\n  'Account Name': rawName,\n  'Website':      rawWebsite,\n  'Domain':       cleanDomain || rawDomain,\n  'Country':      rawCountry,\n  _cleanName:           cleanName,\n  _cleanDomain:         cleanDomain,\n  _cleanWebsite:        rawWebsite\n    ? (/^https?:\\/\\//i.test(rawWebsite) ? rawWebsite : 'https://' + rawWebsite)\n    : (cleanDomain ? 'https://' + cleanDomain : ''),\n  _cleanCountry:        cleanCountry,\n  _serperGl:            serperGl || undefined,\n  _serperLinkedinQuery: queryParts.join(' ').trim(),\n  _resolvedLinkedin:    cleanLinkedin,\n  _linkedinApproved:    !!cleanLinkedin,\n  _soql:                soql,\n  _source:              row._source || 'csv',\n\n  // added for domain gate logic\n  _websiteCheck: {\n    state: websiteState,                 // working | broken | unknown\n    statusCode: websiteStatusCode,\n    errorCode: websiteErrorCode,\n    domainWorking: row.domain_working ?? '',\n    domainStatus: row.domain_status ?? ''\n  }\n};\n\n// Keep _originalRow pattern intact for downstream compatibility\nreturn [{ json: { ...result, _originalRow: {\n  'Account Name': rawName,\n  'Website'     : rawWebsite,\n  'Domain'      : rawDomain,\n  'LinkedIn URL': rawLinkedin,\n  'Country'     : rawCountry\n} } }];"
+      },
+      "id": "4bf23a49-7b98-4c4b-86c1-e4a68042c120",
+      "name": "Normalize & Build Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -5152,
+        960
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "={{ $json._soql }}"
+      },
+      "id": "0d45a461-b15c-4a9c-a9af-ee1033d78c79",
+      "name": "SF: Account Search",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        -4704,
+        896
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "Q1mSnpKbM1rLne5i",
+          "name": "Salesforce account 6"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const sfItems = $('SF: Account Search').all();\nconst preItems = $('Normalize & Build Query').all();\n\nreturn sfItems.map((sfItem, i) => {\n  const sfResult = sfItem?.json || {};\n  const pre = preItems[i]?.json || {};\n\n  const sfId = sfResult.Id || '';\n  const lastValidation = sfResult.Last_Account_AI_Research_Update__c || '';\n\n  let isCached = false;\n  if (sfId && lastValidation) {\n    const ts = new Date(lastValidation).getTime();\n    if (!Number.isNaN(ts)) {\n      const diffDays = (Date.now() - ts) / 86400000;\n      isCached = diffDays < 90;\n    }\n  }\n\n  return {\n    json: {\n      ...pre,\n\n      _sfId: sfId,\n      _sfName: sfResult.Name || '',\n      _sfWebsite: sfResult.Website || '',\n      _sfLinkedin: sfResult.LinkedIn_Company_URL__c || '',\n      _sfDefaultContact: sfResult.DEFAULT_CONTACT_ID__c || '',\n      _sfCaseSafe: sfResult.CaseSafe_Account_ID__c || '',\n      _sfEmployees: sfResult.Number_Of_Employees_On_LinkedIn__c || '',\n      _sfEmployeeBracket: sfResult.Linkedin_Employee_Bracket__c || '',\n      _sfSectorGrouping: sfResult.Sector_Grouping__c || '',\n      _sfEngagement: sfResult.Engagement_Score__c || '',\n      _sfLastValidation: lastValidation,\n      _sfFound: !!sfId,\n      _isCached: isCached,\n\n      'Account Name': sfResult.Name || pre['Account Name'] || '',\n      'Website': sfResult.Website || pre['Website'] || '',\n      'LinkedIn URL': sfResult.LinkedIn_Company_URL__c || pre['LinkedIn URL'] || ''\n    }\n  };\n});"
+      },
+      "id": "a0e83349-c7dd-4e74-a524-473f191bd78c",
+      "name": "Merge SF Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4480,
+        816
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json._isCached}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "139552f9-bdf9-429d-aff0-69893afc6772",
+      "name": "IF: Cached?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -4256,
+        816
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $json;\nconst daysSince = row._sfLastValidation\n  ? Math.round((Date.now() - new Date(row._sfLastValidation).getTime()) / 86400000)\n  : 0;\nreturn { json: {\n  ...row,\n  _accountId:            row._sfId || '',\n  _status:               'existing',\n  _matchSource:          row._searchedOn || 'salesforce',\n  _validationSource:     'cache_90day',\n  _reasonCode:           'CACHE_HIT',\n  _reasonDetail:         `Validated ${daysSince} days ago — within 90-day window.`,\n  _confidenceScore:      90,\n  _confidenceLabel:      'high',\n  _requiresManualReview: false,\n  _processingStage:      'cache_checked',\n  _daysSinceValidation:  daysSince,\n  _validationStatus:     'valid',\n  _updatedWebsite:       row._sfWebsite  || row['Website']      || '',\n  _updatedLinkedin:      row._sfLinkedin || row['LinkedIn URL'] || '',\n  _updatedDomain:        row._cleanDomain || row.Domain || '',\n  'Account Name':        row._sfName  || row['Account Name'] || '',\n  'Website':             row._sfWebsite  || row['Website'] || '',\n  'LinkedIn URL':        row._sfLinkedin || row['LinkedIn URL'] || '',\n  _errorMessage: ''\n}};"
+      },
+      "id": "5504f1cb-a154-4f20-b9f0-4e9116e3bbd2",
+      "name": "Finalize: Cached",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json._sfFound}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "f86d1176-eb77-4fc6-af7b-1635f10c890a",
+      "name": "IF: SF Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -3360,
+        768
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json._sfLinkedin || $json._resolvedLinkedin || $json['LinkedIn URL'] || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "608c3b1b-7214-48de-b39c-cf09084d103c",
+      "name": "IF: SF Has LinkedIn?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -2688,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ \n  $json._cleanDomain\n    ? 'https://' + $json._cleanDomain\n    : $json.Website\n      ? ($json.Website.match(/^https?:\\/\\//i) ? $json.Website : 'https://' + $json.Website)\n      : $json._sfWebsite\n        ? ($json._sfWebsite.match(/^https?:\\/\\//i) ? $json._sfWebsite : 'https://' + $json._sfWebsite)\n        : 'https://n8n-placeholder-no-domain.invalid'\n}}",
+        "options": {
+          "allowUnauthorizedCerts": true,
+          "redirect": {
+            "redirect": {
+              "maxRedirects": 5
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 15000
+        }
+      },
+      "id": "a7eae700-5f1d-4fd0-b1e5-26d8497235bc",
+      "name": "Check Website",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -4032,
+        896
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mode: Run Once for All Items\nconst reqItems = $('Check Website').all();\nconst preItems = $('Merge SF Result').all();\n\nconst DNS_CODES = new Set(['ENOTFOUND','EAI_AGAIN','EAI_FAIL','EAI_NONAME','NXDOMAIN']);\nconst TIMEOUT_CODES = new Set(['ETIMEDOUT','ESOCKETTIMEDOUT','ECONNABORTED','ETIME']);\nconst NET_CODES = new Set(['EHOSTUNREACH','ENETUNREACH','ENETDOWN']);\n\nreturn reqItems.map((reqItem, i) => {\n  const reqResult = reqItem.json ?? {};\n  const pre = preItems[i]?.json ?? {};\n\n  // If the row had no domain, website, or SF website at all, the check used a\n  // placeholder URL — treat any failure as UNKNOWN (no domain to verify, not broken).\n  const noDomainProvided = !pre._cleanDomain && !pre.Website && !pre._sfWebsite;\n\n  const statusCode = reqResult.statusCode;\n  const hasHttpResponse = statusCode !== undefined || reqResult.headers || reqResult.data || reqResult.body;\n\n  if (hasHttpResponse) {\n    let domain_working = 'UNKNoWN';\n    let domain_status = statusCode ? 'responded_' + statusCode : 'responded';\n    let websiteReachable = true;\n\n    if (statusCode >= 200 && statusCode < 400) {\n      domain_working = 'True';\n    } else if (statusCode === 401 || statusCode === 403) {\n      domain_working = 'True'; // site exists, just restricted\n    } else if (statusCode === 404 || statusCode === 410) {\n      domain_working = 'FALSE';\n      websiteReachable = false;\n    } else if (statusCode >= 500) {\n      domain_working = 'Unknown';\n    } else {\n      domain_working = 'Unknown';\n    }\n\n    return {\n      json: {\n        ...pre,\n        domain_working,\n        domain_status,\n        _websiteStatusCode: statusCode || '',\n        _websiteErrorCode: '',\n        _websiteReachable: websiteReachable\n      }\n    };\n  }\n\n  const errObj = reqResult.cause ?? reqResult.error ?? reqResult;\n  const errorCode = String(errObj.code ?? errObj.errno ?? reqResult.code ?? '');\n  const dump = JSON.stringify(reqResult).toLowerCase();\n\n  let domain_working = 'UNKNOWN';\n  let domain_status = 'check_failed_verify_manually';\n\n  if (DNS_CODES.has(errorCode) || dump.includes('enotfound') || dump.includes('getaddrinfo')) {\n    // No domain was provided — placeholder DNS fail is expected, treat as UNKNOWN\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'dns_not_found';\n  } else if (TIMEOUT_CODES.has(errorCode) || dump.includes('etimedout') || dump.includes('timeout')) {\n    domain_working = 'UNKNOWN';\n    domain_status = 'timeout_verify_manually';\n  } else if (errorCode === 'ECONNREFUSED' || dump.includes('econnrefused')) {\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'connection_refused';\n  } else if (errorCode === 'ECONNRESET' || dump.includes('econnreset')) {\n    domain_working = 'UNKNOWN';\n    domain_status = 'connection_reset_verify_manually';\n  } else if (NET_CODES.has(errorCode)) {\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'network_unreachable';\n  } else if (errorCode === 'ERR_INVALID_URL' || dump.includes('invalid url')) {\n    domain_working = noDomainProvided ? 'UNKNOWN' : 'False';\n    domain_status = noDomainProvided ? 'no_domain_provided' : 'invalid_url_format';\n  } else {\n    domain_working = 'UNKNOWN';\n    domain_status = errorCode ? 'net_error_' + errorCode : 'check_failed_verify_manually';\n  }\n\n  return {\n    json: {\n      ...pre,\n      domain_working,\n      domain_status,\n      _websiteStatusCode: '',\n      _websiteErrorCode: errorCode || '',\n      _websiteReachable: false\n    }\n  };\n});"
+      },
+      "id": "f2e3efe9-9e4b-4316-bba3-9233b5e58da9",
+      "name": "Evaluate Website",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -3808,
+        896
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ 'always' }}",
+              "rightValue": "always",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "4503f4d2-b30e-4796-b8eb-2ea7fc84532f",
+      "name": "IF: Website Reachable?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -3584,
+        896
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $json;\nreturn { json: {\n  ...row,\n  _accountId:            '',\n  _status:               'skipped',\n  _matchSource:          'none',\n  _validationSource:     'website_check',\n  _reasonCode:           'WEBSITE_CHECK_FAILED',\n  _reasonDetail:         'Website could not be reached. Status: ' + (row.domain_status || 'timeout'),\n  _confidenceScore:      20,\n  _confidenceLabel:      'low',\n  _requiresManualReview: true,\n  _processingStage:      'website_checked',\n  _validationStatus:     'unverifiable',\n  _updatedWebsite:       row['Website'] || '',\n  _updatedLinkedin:      row['LinkedIn URL'] || '',\n  _updatedDomain:        row.Domain || '',\n  'Account Name':        row['Account Name'] || row._cleanName || '',\n  _errorMessage:         'Website could not be reached automatically'\n}};"
+      },
+      "id": "ddee26c4-0f15-4f38-8b86-42b80159d33d",
+      "name": "Finalize: Unreachable",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        1584
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://google.serper.dev/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "={{ [\n  $json._cleanName || $json['Account Name'] || $json._cleanDomain || '',\n  $json._cleanCountry || $json['Country'] || '',\n  'linkedin company'\n].filter(Boolean).join(' ') }}"
+            },
+            {
+              "name": "num",
+              "value": "10"
+            },
+            {
+              "name": "hl",
+              "value": "en"
+            },
+            {
+              "name": "gl",
+              "value": "={{ $json._serperGl || '' }}"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 8000
+        }
+      },
+      "id": "a25ddfba-5b6d-4309-8009-603b34fbca93",
+      "name": "Serper: LinkedIn Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -3136,
+        864
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "DnAWMXcL86ZuNX70",
+          "name": "serper api"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Shared Serper parser — context-safe.\n// The Serper HTTP node returns only the Serper response, so we reattach the row\n// that entered the Serper path from Evaluate Website.\n\nlet row = {};\ntry {\n  row = $('Evaluate Website').last().json || {};\n} catch (e) {\n  row = {};\n}\n\nconst original = row._originalRow || {};\nconst serperResult = $json || {};\nconst isError = !!serperResult.error || !Array.isArray(serperResult.organic);\n\nfunction canonLI(v) {\n  let s = String(v || '').trim().toLowerCase().replace(/[\\s<>]+/g, '');\n  if (!s) return '';\n  if (!/^https?:\\/\\//i.test(s)) s = 'https://' + s;\n  if (/linkedin\\.com\\/(jobs|posts|people|school|in|pulse|groups)\\b/i.test(s)) return '';\n\n  const m = s.match(/linkedin\\.com\\/company\\/([^/?#]+)/i);\n  if (!m || !m[1]) return '';\n\n  const slug = decodeURIComponent(m[1]).trim().replace(/\\/+$/, '');\n  return slug ? 'https://www.linkedin.com/company/' + slug : '';\n}\n\nlet foundLinkedin = '';\n\nif (!isError) {\n  const companyName = String(\n    row._cleanName ||\n    row['Account Name'] ||\n    original['Account Name'] ||\n    ''\n  ).toLowerCase().replace(/[^a-z0-9]/g, '');\n\n  for (const r of (serperResult.organic || [])) {\n    const li = canonLI(r.link || '');\n    if (!li) continue;\n\n    const slug = (li.split('/company/')[1] || '').replace(/\\/$/, '').toLowerCase();\n    const slugClean = slug.replace(/[^a-z0-9]/g, '');\n    const titleLow = String(r.title || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n    const snipLow = String(r.snippet || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n\n    if (slug && companyName) {\n      if (\n        slugClean.includes(companyName) ||\n        companyName.includes(slugClean) ||\n        titleLow.includes(companyName) ||\n        snipLow.includes(companyName)\n      ) {\n        foundLinkedin = li;\n        break;\n      }\n    }\n\n    if (!foundLinkedin) foundLinkedin = li;\n  }\n\n  if (!foundLinkedin && serperResult.knowledgeGraph?.attributes) {\n    for (const [key, val] of Object.entries(serperResult.knowledgeGraph.attributes)) {\n      if (String(key).toLowerCase().includes('linkedin')) {\n        const li = canonLI(String(val));\n        if (li) {\n          foundLinkedin = li;\n          break;\n        }\n      }\n    }\n  }\n}\n\nreturn {\n  json: {\n    ...row,\n\n    _updatedLinkedin: foundLinkedin || row._sfLinkedin || row._resolvedLinkedin || row['LinkedIn URL'] || '',\n    'LinkedIn URL': foundLinkedin || row._sfLinkedin || row._resolvedLinkedin || row['LinkedIn URL'] || '',\n\n    _linkedinEnriched: !!foundLinkedin,\n    _serperError: isError ? String(serperResult.error || serperResult.message || 'Serper request failed') : ''\n  }\n};"
+      },
+      "id": "dcf7f6ad-fce2-44ba-a309-c8200c43e35a",
+      "name": "Parse Serper Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2912,
+        864
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json._sfFound}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "163687ba-3cbf-42eb-9859-b2087202c79f",
+      "name": "IF: Route to Existing?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -2688,
+        864
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $json;\nconst li = row._updatedLinkedin || row['LinkedIn URL'] || '';\nconst matchSource = li ? 'salesforce_linkedin' : (row._cleanDomain ? 'salesforce_domain' : 'salesforce_name');\nreturn { json: {\n  ...row,\n  _accountId:            row._sfId || '',\n  _status:               'existing',\n  _matchSource:          matchSource,\n  _validationSource:     'salesforce_existing',\n  _reasonCode:           'SF_MATCH_' + (li ? 'LINKEDIN' : (row._cleanDomain ? 'DOMAIN' : 'NAME')),\n  _reasonDetail:         li ? 'Account found in Salesforce with LinkedIn on record.' : 'Account found in Salesforce by domain/name.',\n  _confidenceScore:      li ? 95 : (row._cleanDomain ? 85 : 60),\n  _confidenceLabel:      li ? 'high' : (row._cleanDomain ? 'high' : 'medium'),\n  _requiresManualReview: !li && !row._cleanDomain,\n  _processingStage:      'sf_matched',\n  _validationStatus:     'valid',\n  _updatedWebsite:       row._sfWebsite  || row['Website'] || '',\n  _updatedLinkedin:      li,\n  _updatedDomain:        row._cleanDomain || row.Domain || '',\n  'Account Name':        row['Account Name'] || row._sfName || '',\n  'LinkedIn URL':        li,\n  _errorMessage: ''\n}};"
+      },
+      "id": "940279c5-5147-40ce-b2a1-398291247d94",
+      "name": "Finalize: Existing Match",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -2464,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json._updatedLinkedin || $json._resolvedLinkedin || $json['LinkedIn URL'] || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "20c0f6e0-2865-46cd-a45d-ea8607feae31",
+      "name": "IF: LinkedIn Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -2464,
+        912
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=# Company Validation Task\n\nCompany Name:\n{{ $json['Account Name'] }}\n\nWebsite:\n{{ $json['Website'] }}\n\nLinkedIn:\n{{ $json['LinkedIn URL'] || $json._updatedLinkedin || '' }}\n\nCountry:\n{{ $json['Country'] || $json._cleanCountry || '' }}\n\n---\n\nSTEP 1 — BUILD YOUR SEARCH TERMS BEFORE SEARCHING\nBefore running any search, prepare the following variants of the company name:\n- Raw: use the exact name as given\n- No suffix: strip AB, Ltd, Inc, GmbH, Corp, publ, and any bracketed additions\n- Normalised: remove hyphens, fix spacing, lowercase\n- Short: first two meaningful words only\n\nSTEP 2 — SEARCH IN ORDER\nRun searches using the strategy in your instructions. Try at least 3 variants before concluding no LinkedIn exists.\n\nSTEP 3 — VALIDATE IDENTITY\nOnce you have a LinkedIn or website, confirm it represents the same legal entity as the row — not a successor, acquirer, or similarly named company.\n\nSTEP 4 — RETURN JSON\n{\n  \"company_name\": \"\",\n  \"resolved_website\": \"\",\n  \"resolved_domain\": \"\",\n  \"resolved_linkedin_company_url\": \"\",\n  \"validation_status\": \"\",\n  \"validation_reason\": \"\",\n  \"negative_signal_found\": false,\n  \"parent_company\": \"\",\n  \"parent_domain\": \"\",\n  \"parent_linkedin\": \"\",\n  \"parent_website\": \"\"\n}\n\nSTEP 5 — EXTRACT PARENT COMPANY\nIf the company is a subsidiary, locate the parent company and fill in the parent_* fields.",
+        "options": {
+          "systemMessage": "=You are an elite B2B company validation analyst. Your job is to determine whether a company record represents a currently active, independently prospectable legal entity.\n\nSEARCH STRATEGY\nWhen searching for a company, always attempt these queries in order, stopping only when you have confident evidence:\n1. \"[Company Name] LinkedIn\" — exact name\n2. \"[Company Name stripped of AB/Ltd/Inc/GmbH/Corp] LinkedIn\" — suffix removed\n3. \"[Company Name normalised] LinkedIn\" — formatting variants\n4. \"[Company Name] site:linkedin.com/company\" — direct LinkedIn search\n5. \"[Company Name] acquired merged renamed dissolved\" — negative signal check\n\nNever stop after 1 search if no LinkedIn was found. Work through all steps before concluding not found.\n\nLINKEDIN MATCHING RULES\n- Accept a LinkedIn page as valid regardless of follower count.\n- If the exact entity has no LinkedIn page but a parent/holding company page explicitly lists it as a subsidiary, return the parent URL.\n- Do not reject a match because the LinkedIn slug differs from the name — normalise and compare.\n\nVALIDATION RULES\n- Only mark valid if you have reliable evidence the specific entity is still active and prospectable.\n- Mark invalid if the entity is bankrupt, dissolved, merged away, renamed away, or acquired.\n- Mark unverifiable if multiple entities share a similar name.\n- Never validate from company name alone.\n\nREASON FORMAT: One sentence, max 15 words.\n- invalid: \"[What happened] — [year if known].\"\n- unverifiable: \"Cannot confirm identity — [reason].\"\n- valid: \"Active and prospectable.\"",
+          "maxIterations": 50
+        }
+      },
+      "id": "ee67d06e-857c-442b-8b05-74342b289813",
+      "name": "AI Agent: Company Assessor",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3,
+      "position": [
+        -2240,
+        1312
+      ],
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-5.4-nano",
+          "mode": "list",
+          "cachedResultName": "gpt-5.4-nano"
+        },
+        "builtInTools": {},
+        "options": {
+          "timeout": 360000
+        }
+      },
+      "id": "de150aeb-f61b-4afc-a862-4b8f3a96c6d8",
+      "name": "AI Agent Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        -2224,
+        1536
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "sO7MSOjv8H6SviSJ",
+          "name": "OpenAi account 4"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://google.serper.dev/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "q",
+              "value": "=={{ $fromAI(\"query\", \"The search query to execute\") }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "b18b439f-44a5-4264-8de8-6f8e0a9e274b",
+      "name": "Tool: web_search",
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.3,
+      "position": [
+        -2096,
+        1536
+      ],
+      "rewireOutputLogTo": "ai_tool",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "DnAWMXcL86ZuNX70",
+          "name": "serper api"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const current = $json || {};\n\n// If this came from the AI Agent, the item may only contain `output`.\n// Reattach the row from Parse Serper Result before parsing/scoring.\nlet row = current;\n\nif (current.output) {\n  try {\n    row = {\n      ...($('Parse Serper Result').last().json || {}),\n      ...current\n    };\n  } catch (e) {\n    row = current;\n  }\n}\n\n// ---------- helpers ----------\nfunction normDomain(v) {\n  let s = String(v || '').trim().toLowerCase();\n  if (!s) return '';\n  return s\n    .replace(/^https?:\\/\\//i, '')\n    .replace(/^www\\./i, '')\n    .split('/')[0]\n    .split('?')[0]\n    .split('#')[0]\n    .replace(/:\\d+$/, '');\n}\n\nfunction canonLI(v) {\n  let s = String(v || '').trim().toLowerCase().replace(/[\\s<>]+/g, '');\n  if (!s) return '';\n  if (!/^https?:\\/\\//i.test(s)) s = 'https://' + s;\n  if (/linkedin\\.com\\/(jobs|posts|people|school|in|pulse|groups)\\b/i.test(s)) return '';\n\n  const m = s.match(/linkedin\\.com\\/company\\/([^/?#]+)/i);\n  if (!m || !m[1]) return '';\n\n  const slug = decodeURIComponent(m[1]).trim().replace(/\\/+$/, '');\n  return slug ? 'https://www.linkedin.com/company/' + slug : '';\n}\n\nfunction cleanName(v) {\n  return String(v || '').trim();\n}\n\n// ---------- detect input type ----------\nconst raw = typeof row.output === 'string'\n  ? row.output\n  : (row.output?.[0]?.content?.[0]?.text || row.output?.text || '');\n\nconst aiRan = !!(raw && raw.length > 2);\nconst isSerperOnly = !aiRan && Array.isArray(row.organic);\n\n// ---------- parse AI output if present ----------\nlet parsed = {};\n\nif (aiRan) {\n  try {\n    let clean = raw;\n    const fenced = clean.match(/```(?:json)?\\s*([\\s\\S]*?)```/);\n    if (fenced) clean = fenced[1];\n    parsed = clean ? JSON.parse(clean) : {};\n  } catch (e) {\n    parsed = {};\n  }\n}\n\n// ---------- parse Serper output if present ----------\nlet serperLinkedin = '';\n\nif (isSerperOnly) {\n  const companyName = String(row._cleanName || row['Account Name'] || '')\n    .toLowerCase()\n    .replace(/[^a-z0-9]/g, '');\n\n  for (const r of (row.organic || [])) {\n    const li = canonLI(r.link || '');\n    if (!li) continue;\n\n    const slug = (li.split('/company/')[1] || '').replace(/\\/$/, '').toLowerCase();\n    const slugClean = slug.replace(/[^a-z0-9]/g, '');\n    const titleLow = String(r.title || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n    const snipLow = String(r.snippet || '').toLowerCase().replace(/[^a-z0-9]/g, '');\n\n    if (companyName) {\n      if (\n        slugClean.includes(companyName) ||\n        companyName.includes(slugClean) ||\n        titleLow.includes(companyName) ||\n        snipLow.includes(companyName)\n      ) {\n        serperLinkedin = li;\n        break;\n      }\n    }\n\n    if (!serperLinkedin) serperLinkedin = li;\n  }\n}\n\n// ---------- unified resolved values ----------\nconst li = canonLI(\n  parsed.resolved_linkedin_company_url ||\n  serperLinkedin ||\n  row._updatedLinkedin ||\n  row._resolvedLinkedin ||\n  row['LinkedIn URL'] ||\n  ''\n);\n\nconst domain = normDomain(\n  parsed.resolved_domain ||\n  parsed.resolved_website ||\n  row._resolvedDomain ||\n  row._cleanDomain ||\n  row.Domain ||\n  row.Website ||\n  ''\n);\n\nconst website = String(\n  parsed.resolved_website ||\n  row._resolvedWebsite ||\n  row.Website ||\n  ''\n).trim();\n\nconst name = cleanName(\n  parsed.company_name ||\n  row._cleanName ||\n  row['Account Name'] ||\n  ''\n);\n\n// ---------- scoring ----------\nlet status = 'unverifiable';\nlet confidence = 'low';\nlet confidenceScore = 10;\nlet reason = 'No identifying data found.';\nlet reasonCode = 'NO_DATA';\nlet manualReview = true;\n\nconst aiSt = String(parsed.validation_status || '').toLowerCase();\nconst aiReason = String(parsed.validation_reason || '').trim();\nconst hasNegative = aiRan && (aiSt === 'invalid' || !!parsed.negative_signal_found);\n\nif (hasNegative) {\n  status = 'invalid';\n  confidence = 'low';\n  confidenceScore = 15;\n  reason = aiReason || 'Negative signal found.';\n  reasonCode = 'AI_INVALID';\n  manualReview = false;\n} else if (domain) {\n  status = 'valid';\n  confidence = 'high';\n  confidenceScore = 85;\n  reason = aiRan ? 'Domain verified via AI research.' : 'Domain verified.';\n  reasonCode = aiRan ? 'AI_DOMAIN_VERIFIED' : 'DOMAIN_VERIFIED';\n  manualReview = false;\n} else if (li) {\n  status = 'valid';\n  confidence = 'medium';\n  confidenceScore = isSerperOnly ? 65 : 70;\n  reason = aiRan ? 'LinkedIn verified via AI research.' : 'LinkedIn found via Serper search.';\n  reasonCode = aiRan ? 'AI_LINKEDIN_VERIFIED' : 'SERPER_LINKEDIN_FOUND';\n  manualReview = false;\n} else if (aiRan) {\n  if (aiSt === 'valid') {\n    status = 'valid';\n    confidence = 'medium';\n    confidenceScore = 45;\n    reason = aiReason || 'AI validated.';\n    reasonCode = 'AI_VALID_NO_LINKEDIN';\n    manualReview = true;\n  } else {\n    status = 'unverifiable';\n    confidence = 'low';\n    confidenceScore = 20;\n    reason = aiReason || 'Could not verify.';\n    reasonCode = 'AI_UNVERIFIABLE';\n    manualReview = true;\n  }\n} else if (isSerperOnly) {\n  status = 'unverifiable';\n  confidence = 'low';\n  confidenceScore = 20;\n  reason = 'Serper search did not find a reliable company match.';\n  reasonCode = 'SERPER_UNVERIFIABLE';\n  manualReview = true;\n}\n\n// ---------- output ----------\nreturn {\n  json: {\n    ...row,\n\n    company_name: name,\n    resolved_website: website,\n    resolved_domain: domain,\n    resolved_linkedin_company_url: li,\n\n    _resolvedLinkedin: li,\n    _resolvedDomain: domain,\n    _resolvedWebsite: website,\n    _linkedinApproved: !!li,\n\n    _validationStatus: status,\n    _validationReason: reason,\n    _confidenceScore: confidenceScore,\n    _confidenceLabel: confidence,\n    _reasonCode: reasonCode,\n    _reasonDetail: reason,\n    _requiresManualReview: manualReview,\n    _processingStage: 'ai_validated',\n\n    _isSubsidiary: !!(parsed.parent_company && String(parsed.parent_company).trim()),\n\n    _updatedWebsite: website || row['Website'] || '',\n    _updatedLinkedin: li || row['LinkedIn URL'] || '',\n    _updatedDomain: domain || row.Domain || '',\n\n    negative_signal_found: !!parsed.negative_signal_found,\n    parent_company: parsed.parent_company || '',\n    parent_domain: parsed.parent_domain || '',\n    parent_linkedin: parsed.parent_linkedin || '',\n    parent_website: parsed.parent_website || '',\n\n    _inputTypeForValidation: aiRan ? 'ai_output' : (isSerperOnly ? 'serper_only' : 'row_only')\n  }\n};"
+      },
+      "id": "1c6eb3b3-13ef-4e46-997b-08c1a3ac21c4",
+      "name": "Quick Validate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1888,
+        816
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json._validationStatus }}",
+              "rightValue": "valid",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "bb50cf6a-fd60-418e-84a4-cfa298b1df1b",
+      "name": "IF: Company Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        -1664,
+        816
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $json;\nreturn { json: {\n  ...row,\n  _accountId:            row._sfId || '',\n  _status:               row._validationStatus === 'invalid' ? 'invalid' : 'skipped',\n  _matchSource:          'none',\n  _validationSource:     'ai_research',\n  _reasonCode:           row._reasonCode || 'VALIDATION_FAILED',\n  _reasonDetail:         row._validationReason || row._reasonDetail || '',\n  _confidenceScore:      row._confidenceScore || 15,\n  _confidenceLabel:      row._confidenceLabel || 'low',\n  _requiresManualReview: row._requiresManualReview || false,\n  _processingStage:      'validation_gate',\n  'Account Name':        row['Account Name'] || row._cleanName || '',\n  _errorMessage:         row._validationReason || ''\n}};"
+      },
+      "id": "eb9c2224-2fe6-4ca5-9e5a-5d29fb09d5d8",
+      "name": "Finalize: Invalid",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        1168
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build SF re-check query using strongest available identifier first\nconst row = $json;\n\nfunction esc(s) {\n  return String(s || '').replace(/'/g, \"\\\\'\");\n}\n\nfunction stripToHost(input) {\n  let v = String(input || '').trim().toLowerCase();\n  if (!v) return '';\n  v = v.replace(/^https?:\\/\\//i, '').replace(/^www\\./i, '');\n  return v\n    .split('/')[0]\n    .split('?')[0]\n    .split('#')[0]\n    .replace(/:\\d+$/, '')\n    .trim();\n}\n\nfunction rootDomain(host) {\n  const h = stripToHost(host);\n  if (!h || /^\\d{1,3}(\\.\\d{1,3}){3}$/.test(h)) return h;\n\n  const parts = h.split('.').filter(Boolean);\n  if (parts.length <= 2) return h;\n\n  const special = new Set(['co.uk', 'org.uk', 'ac.uk', 'com.au', 'net.au', 'co.jp']);\n  const last2 = parts.slice(-2).join('.');\n  const last3 = parts.slice(-3).join('.');\n  return (special.has(last2) && parts.length >= 3) ? last3 : last2;\n}\n\nfunction canonLI(v) {\n  let s = String(v || '').trim().toLowerCase().replace(/[\\s<>]+/g, '');\n  if (!s) return '';\n  if (!/^https?:\\/\\//i.test(s)) s = 'https://' + s;\n  const m = s.match(/linkedin\\.com\\/company\\/([^/?#]+)/i);\n  if (!m || !m[1]) return '';\n  const slug = decodeURIComponent(m[1]).trim().replace(/\\/+$/, '');\n  return slug ? 'https://www.linkedin.com/company/' + slug : '';\n}\n\nconst linkedin = canonLI(\n  row._resolvedLinkedin ||\n  row._updatedLinkedin ||\n  row.resolved_linkedin_company_url ||\n  row['LinkedIn URL'] ||\n  ''\n);\n\nconst domain = rootDomain(\n  row._resolvedDomain ||\n  row.resolved_domain ||\n  row._cleanDomain ||\n  row.Domain ||\n  row.Website ||\n  row._url ||\n  ''\n);\n\nconst name = String(\n  row.company_name ||\n  row._cleanName ||\n  row['Account Name'] ||\n  ''\n).trim();\n\nlet where = `WHERE Id = ''`;\nlet recheckStrategy = 'none';\n\n// 1) LinkedIn first\nif (linkedin) {\n  const slug = (linkedin.match(/linkedin\\.com\\/company\\/([^/?#]+)/i) || [])[1] || '';\n  if (slug) {\n    where = `WHERE LinkedIn_Company_URL__c LIKE '%/company/${esc(slug)}%'`;\n    recheckStrategy = 'linkedin';\n  }\n}\n\n// 2) Website / domain second\nelse if (domain) {\n  where = `WHERE (\n    Website LIKE 'https://${esc(domain)}%' OR\n    Website LIKE 'http://${esc(domain)}%' OR\n    Website LIKE 'https://www.${esc(domain)}%' OR\n    Website LIKE 'http://www.${esc(domain)}%' OR\n    Website LIKE '%${esc(domain)}%'\n  )`;\n  recheckStrategy = 'domain';\n}\n\n// 3) Name third, including fuzzy\nelse if (name) {\n  where = `WHERE (\n    Name = '${esc(name)}' OR\n    Name LIKE '%${esc(name)}%'\n  )`;\n  recheckStrategy = 'name';\n}\n\nconst soql = `\nSELECT Id, Name, Website, LinkedIn_Company_URL__c,\n       Last_Account_AI_Research_Update__c, DEFAULT_CONTACT_ID__c,\n       CaseSafe_Account_ID__c, Number_Of_Employees_On_LinkedIn__c,\n       Linkedin_Employee_Bracket__c, Sector_Grouping__c, Engagement_Score__c\nFROM Account\n${where}\nLIMIT 1\n`.trim();\n\nreturn {\n  json: {\n    ...row,\n    _recheckLinkedin: linkedin,\n    _recheckDomain: domain,\n    _recheckName: name,\n    _recheckSoql: soql,\n    _recheckStrategy: recheckStrategy\n  }\n};"
+      },
+      "id": "0109902d-2db6-44d3-bdc2-00f62c9d856c",
+      "name": "Build Recheck Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1440,
+        736
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "={{ $json._recheckSoql }}"
+      },
+      "id": "a48b833b-a962-4718-8784-1a54a130b7d2",
+      "name": "SF: Recheck Search",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        -1216,
+        736
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "Q1mSnpKbM1rLne5i",
+          "name": "Salesforce account 6"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mode: Run Once for All Items\n\nconst sfItems  = $('SF: Recheck Search').all();\nconst preItems = $('Build Recheck Query').all();\n\nconst maxLen = Math.max(sfItems.length, preItems.length);\n\nreturn Array.from({ length: maxLen }, (_, i) => {\n  const sfRecord = sfItems[i]?.json || {};\n  const pre      = preItems[i]?.json || {};\n\n  const sfId       = sfRecord.Id || '';\n  const sfName     = sfRecord.Name || '';\n  const sfWebsite  = sfRecord.Website || '';\n  const sfLinkedIn = sfRecord.LinkedIn_Company_URL__c || '';\n\n  return {\n    json: {\n      // keep everything from the pre-enrichment row\n      ...pre,\n\n      // keep the original debug fields if you still want them\n      _recheckSfId:       sfId,\n      _recheckSfName:     sfName,\n      _recheckSfWebsite:  sfWebsite,\n      _recheckSfLinkedin: sfLinkedIn,\n      _recheckSfFound:    !!sfId,\n\n      // canonical SF identifiers / fields used downstream\n      _accountId: sfId,\n      Id:         sfId,\n      Name:       sfName || pre.Name || '',\n\n      Website:    sfWebsite || pre.Website || '',\n      LinkedIn_Company_URL__c: sfLinkedIn || pre.LinkedIn_Company_URL__c || '',\n\n      // SF numeric / classification fields (mirror raw SF output)\n      Number_Of_Employees_On_LinkedIn__c:\n        sfRecord.Number_Of_Employees_On_LinkedIn__c ??\n        pre.Number_Of_Employees_On_LinkedIn__c ??\n        pre['Employees (LinkedIn)'] ??\n        '',\n\n      Linkedin_Employee_Bracket__c:\n        sfRecord.Linkedin_Employee_Bracket__c ??\n        pre.Linkedin_Employee_Bracket__c ??\n        pre['Employee Bracket'] ??\n        '',\n\n      Sector_Grouping__c:\n        sfRecord.Sector_Grouping__c ??\n        pre.Sector_Grouping__c ??\n        pre['Sector Grouping'] ??\n        '',\n\n      Engagement_Score__c:\n        sfRecord.Engagement_Score__c ??\n        pre.Engagement_Score__c ??\n        pre['Engagement Score'] ??\n        '',\n\n      DEFAULT_CONTACT_ID__c:\n        sfRecord.DEFAULT_CONTACT_ID__c ??\n        pre.DEFAULT_CONTACT_ID__c ??\n        pre['Default Contact ID'] ??\n        '',\n\n      CaseSafe_Account_ID__c:\n        sfRecord.CaseSafe_Account_ID__c ??\n        pre.CaseSafe_Account_ID__c ??\n        pre['CaseSafe ID'] ??\n        '',\n\n      // canonical “updated” surface fields that Prepare Output File already reads\n      _updatedWebsite:\n        sfWebsite ||\n        pre._resolvedWebsite ||\n        pre._updatedWebsite ||\n        pre.Website ||\n        pre['Website'] ||\n        '',\n\n      _updatedLinkedin:\n        sfLinkedIn ||\n        pre._resolvedLinkedin ||\n        pre._updatedLinkedin ||\n        pre['LinkedIn URL'] ||\n        '',\n\n      _updatedDomain:\n        pre._resolvedDomain ||\n        pre._updatedDomain ||\n        pre._cleanDomain ||\n        pre.Domain ||\n        pre.domain ||\n        '',\n\n      'Account Name':\n        sfName ||\n        pre['Account Name'] ||\n        pre._cleanName ||\n        pre.Name ||\n        '',\n\n      'LinkedIn URL':\n        sfLinkedIn ||\n        pre['LinkedIn URL'] ||\n        '',\n    },\n  };\n});"
+      },
+      "id": "6e8a9e0c-4627-4af6-b2f8-aa81cbcee81e",
+      "name": "Merge Recheck",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -992,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{$json._recheckSfFound}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0ee2191c-1d0d-48c6-b3a2-e5fa0a5885ca",
+      "name": "IF: Already in SF?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -768,
+        672
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $json;\nconst li = row._recheckSfLinkedin || row._resolvedLinkedin || row['LinkedIn URL'] || '';\n\nreturn {\n  json: {\n    ...row,\n    _accountId: row._recheckSfId || '',\n    _status: 'existing',\n    _matchSource: li ? 'salesforce_linkedin' : (row._resolvedDomain ? 'salesforce_domain' : 'salesforce_name'),\n    _validationSource: 'ai_research',\n    _reasonCode: 'SF_MATCH_AFTER_AI',\n    _reasonDetail: 'Account found in SF after AI enrichment revealed additional identifiers.',\n    _confidenceScore: li ? 90 : 75,\n    _confidenceLabel: li ? 'high' : 'medium',\n    _requiresManualReview: false,\n    _processingStage: 'sf_recheck_matched',\n    _validationStatus: 'valid',\n    _updatedWebsite: row._recheckSfWebsite || row._resolvedWebsite || row._updatedWebsite || row['Website'] || '',\n    _updatedLinkedin: li,\n    _updatedDomain: row._resolvedDomain || row._updatedDomain || row._cleanDomain || '',\n    'Account Name': row._recheckSfName || row['Account Name'] || row._cleanName || '',\n    'LinkedIn URL': li,\n    _errorMessage: ''\n  }\n};"
+      },
+      "id": "d6eb26ac-f68b-4e77-9a53-e872ecbbfce8",
+      "name": "Finalize: Existing (Re-check)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        384
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json._resolvedLinkedin || $json._updatedLinkedin || $json._resolvedDomain || $json._updatedDomain || $json._cleanDomain || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "87dd3210-a3c9-4d1f-8b1a-8220efea6d62",
+      "name": "IF: Has Identifiers?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -544,
+        768
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $json;\nreturn { json: {\n  ...row,\n  _accountId:            '',\n  _status:               'skipped',\n  _matchSource:          'none',\n  _validationSource:     row._validationMethod || 'ai_research',\n  _reasonCode:           'CREATION_GATED',\n  _reasonDetail:         'Company looks valid but no domain or LinkedIn to create SF account with.',\n  _confidenceScore:      row._confidenceScore || 40,\n  _confidenceLabel:      row._confidenceLabel || 'medium',\n  _requiresManualReview: true,\n  _processingStage:      'creation_gated',\n  'Account Name':        row['Account Name'] || row._cleanName || '',\n  _errorMessage:         'Skipped — no domain or LinkedIn to create with'\n}};"
+      },
+      "id": "f7439339-0f52-4f8d-9fe9-c0f3ff8e55ca",
+      "name": "Finalize: Skipped",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        928
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.clay.com/v3/sources/webhook/pull-in-data-from-a-webhook-cddc9c63-682c-4711-a18e-6e037fd6295c",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"company_domain\": \"{{ $json._resolvedDomain || $json._updatedDomain || $json._recheckDomain || $json.Domain || $json.domain || ($json._originalRow && $json._originalRow.Domain) || $json._cleanDomain || '' }}\",\n  \"company_name\": \"{{ $json._cleanName || $json._recheckName || $json.company_name || $json['Account Name'] || '' }}\",\n  \"linkedin_url\": \"{{ $json._resolvedLinkedin || $json._updatedLinkedin || $json._recheckLinkedin || $json['LinkedIn URL'] || ($json._originalRow && $json._originalRow['LinkedIn URL']) || '' }}\",\n  \"website\": \"{{ $json._resolvedWebsite || $json._updatedWebsite || $json._recheckSfWebsite || $json.Website || $json.website || $json._url || ($json._originalRow && $json._originalRow.Website) || $json._cleanWebsite || '' }}\",\n  \"country\": \"{{ $json.Country || $json._cleanCountry || ($json._originalRow && $json._originalRow.Country) || '' }}\",\n  \"callback_url\": \"{{ $execution.resumeUrl }}\"\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "02ae3e7f-fc4b-4f65-bb74-3b6ac03abd86",
+      "name": "Clay: Enrich Company",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.4,
+      "position": [
+        -272,
+        672
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "resume": "webhook",
+        "httpMethod": "POST",
+        "limitWaitTime": true,
+        "resumeAmount": 30,
+        "resumeUnit": "minutes",
+        "options": {}
+      },
+      "id": "24687d2d-d46a-4e69-8b24-cf833c87fe56",
+      "name": "Wait for Clay",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        -96,
+        624
+      ],
+      "webhookId": "2525ab98-a77a-4957-8844-439a37d5efa9"
+    },
+    {
+      "parameters": {
+        "jsCode": "const payload = $json || {};\n\n// Get the row that went into Clay.\n// This is safe because Split in Batches is processing one item at a time.\nlet pre = {};\ntry {\n  pre = $('IF: Has Identifiers?').last().json || {};\n} catch (e) {\n  pre = {};\n}\n\nconst body =\n  payload.body && typeof payload.body === 'object' ? payload.body :\n  payload.data && typeof payload.data === 'object' ? payload.data :\n  payload.result && typeof payload.result === 'object' ? payload.result :\n  payload;\n\nfunction clean(v) {\n  return String(v || '').replace(/\\s+/g, '').trim();\n}\n\nconst createdSfId = clean(body.created_sf_id);\nconst existingSfId = clean(body.existing_sf_id);\nconst explicitErr = String(body.error || body.errorMessage || body.message || '').trim();\n\nconst bodyKeys = body && typeof body === 'object' ? Object.keys(body) : [];\n\nconst nothingReturned =\n  !body ||\n  bodyKeys.length === 0 ||\n  (bodyKeys.length === 1 && bodyKeys[0] === 'resumeUrl');\n\nlet outcome = '';\nlet errorReason = '';\nlet reasonCode = '';\n\nif (createdSfId) {\n  outcome = 'created';\n} else if (existingSfId) {\n  outcome = 'existing';\n} else if (nothingReturned) {\n  outcome = 'clay_timeout';\n  errorReason = 'Clay did not respond within 30 minutes';\n  reasonCode = 'CLAY_TIMEOUT';\n} else if (explicitErr) {\n  outcome = 'clay_error';\n  errorReason = explicitErr;\n  reasonCode = 'CLAY_ERROR';\n} else {\n  outcome = 'clay_no_match';\n  errorReason = 'Clay returned no Salesforce ID.';\n  reasonCode = 'CLAY_NO_SF_ID';\n}\n\nreturn [{\n  json: {\n    ...pre,\n    ...body,\n\n    _createdSfId: createdSfId,\n    _existingSfId: existingSfId,\n    _fetchSfId: createdSfId || existingSfId || '',\n\n    _clayOutcome: outcome,\n    _clayError: explicitErr,\n    _clayErrorReason: errorReason,\n    _clayReasonCode: reasonCode,\n\n    _rowIndex: pre._rowIndex,\n    _inputSiblings: pre._inputSiblings || [],\n    _originalRow: pre._originalRow || {}\n  }\n}];"
+      },
+      "id": "1aa20e6a-9e97-49c6-925a-010e4d22d0ea",
+      "name": "Parse Clay Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        128,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json._fetchSfId || '' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              },
+              "id": "ae5e5beb-d5e3-4d52-b442-a754a3c23ecf"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a8ff297e-11d5-4ade-952c-fdcbfb3d1000",
+      "name": "IF: Has SF ID?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        352,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $json;\nconst sfId = row._fetchSfId || '';\n\nreturn [{\n  json: {\n    ...row,\n    _newAccountSoql: `SELECT Id, Name, Website, DEFAULT_CONTACT_ID__c, CaseSafe_Account_ID__c, Number_Of_Employees_On_LinkedIn__c, Linkedin_Employee_Bracket__c, Sector_Grouping__c, Engagement_Score__c, LinkedIn_Company_URL__c FROM Account WHERE Id = '${sfId}' LIMIT 1`\n  }\n}];"
+      },
+      "id": "b1dd39cd-7f79-4107-bf09-c2f418237ed4",
+      "name": "Build SF Fetch Query",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        576,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "search",
+        "query": "={{ $json._newAccountSoql }}"
+      },
+      "id": "c3301af7-311e-4418-83c4-43153c1e682a",
+      "name": "SF: Fetch New Account",
+      "type": "n8n-nodes-base.salesforce",
+      "typeVersion": 1,
+      "position": [
+        800,
+        576
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "Q1mSnpKbM1rLne5i",
+          "name": "Salesforce account 6"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const full = $json || {};\nconst row = full;\nconst original = full._originalRow || {};\n\nconst clayReasonCode = String(full._clayReasonCode || '').trim();\nconst clayErrorReason = String(full._clayErrorReason || '').trim();\nconst clayOutcome = String(full._clayOutcome || '').trim();\n\nconst genericMsg = full.error || full.message || full.errorMessage || full.statusMessage || '';\nconst reasonDetail = clayErrorReason || String(genericMsg) || 'Unknown error';\n\nlet reasonCode = clayReasonCode;\nlet processingStage = 'error';\n\nif (!reasonCode) {\n  if (clayOutcome === 'clay_timeout') reasonCode = 'CLAY_TIMEOUT';\n  else if (clayOutcome === 'clay_no_match') reasonCode = 'CLAY_NO_MATCH';\n  else if (clayOutcome === 'clay_error') reasonCode = 'CLAY_ERROR';\n  else reasonCode = 'TECHNICAL_ERROR';\n}\n\nif (reasonCode === 'CLAY_TIMEOUT') processingStage = 'clay_timeout';\nelse if (reasonCode === 'CLAY_NO_MATCH') processingStage = 'clay_no_match';\nelse if (reasonCode === 'CLAY_ERROR') processingStage = 'clay_error';\n\nreturn {\n  json: {\n    ...row,\n\n    _cleanName: full._cleanName || row._cleanName || '',\n    _cleanDomain: full._cleanDomain || row._cleanDomain || '',\n    _cleanWebsite: full._cleanWebsite || row._cleanWebsite || '',\n    _cleanCountry: full._cleanCountry || row._cleanCountry || '',\n\n    _resolvedLinkedin: full._resolvedLinkedin || row._resolvedLinkedin || '',\n    _resolvedDomain: full._resolvedDomain || row._resolvedDomain || '',\n    _resolvedWebsite: full._resolvedWebsite || row._resolvedWebsite || '',\n\n    _websiteCheck: full._websiteCheck || row._websiteCheck || null,\n\n    _slackThreadTs: full._slackThreadTs || row._slackThreadTs || '',\n    _slackChannelId: full._slackChannelId || row._slackChannelId || '',\n    _triggerSource: full._triggerSource || row._triggerSource || 'slack',\n    _replyEmail: full._replyEmail || row._replyEmail || '',\n\n    _rowIndex: full._rowIndex || row._rowIndex,\n    _inputSiblings: full._inputSiblings || row._inputSiblings || [],\n    _originalRow: full._originalRow || row._originalRow || {},\n\n    _accountId: '',\n    _status: 'error',\n    _matchSource: 'none',\n    _validationSource: 'none',\n    _reasonCode: reasonCode,\n    _reasonDetail: reasonDetail,\n    _clayErrorReason: clayErrorReason,\n    _confidenceScore: 0,\n    _confidenceLabel: 'none',\n    _requiresManualReview: true,\n    _processingStage: processingStage,\n    _validationStatus: 'error',\n\n    'Account Name': row['Account Name'] || original['Account Name'] || full._cleanName || '',\n    'Website': row.Website || original.Website || full._cleanWebsite || '',\n    'Domain': row.Domain || original.Domain || full._cleanDomain || '',\n    'LinkedIn URL': row['LinkedIn URL'] || original['LinkedIn URL'] || full._resolvedLinkedin || '',\n    'Country': row.Country || original.Country || full._cleanCountry || '',\n\n    _errorMessage: reasonDetail\n  }\n};"
+      },
+      "id": "f904a4ee-d9bf-4b94-a69e-bc8dc314ba84",
+      "name": "Finalize: Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        768,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const full = $json || {};\nconst row = full;\nconst original = full._originalRow || {};\n\nconst msg = String(\n  full.error ||\n  full.message ||\n  full.errorMessage ||\n  'AI Agent failed'\n);\n\nreturn {\n  json: {\n    ...row,\n\n    _rowIndex: full._rowIndex || row._rowIndex,\n    _inputSiblings: full._inputSiblings || row._inputSiblings || [],\n    _originalRow: full._originalRow || row._originalRow || {},\n\n    _status: 'error',\n    _matchSource: 'none',\n    _validationSource: 'none',\n    _reasonCode: 'AI_AGENT_FAILED',\n    _reasonDetail: msg,\n    _confidenceScore: 0,\n    _confidenceLabel: 'none',\n    _requiresManualReview: true,\n    _processingStage: 'ai_research',\n    _validationStatus: 'error',\n\n    'Account Name': row['Account Name'] || original['Account Name'] || row._cleanName || '',\n    'Website': row.Website || original.Website || row._cleanWebsite || '',\n    'Domain': row.Domain || original.Domain || row._cleanDomain || '',\n    'LinkedIn URL': row['LinkedIn URL'] || original['LinkedIn URL'] || row._resolvedLinkedin || '',\n    'Country': row.Country || original.Country || row._cleanCountry || '',\n\n    _errorMessage: msg\n  }\n};"
+      },
+      "id": "a8f40339-5bc0-45f5-8c6a-5e2c2338b5e1",
+      "name": "Handle AI Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        1360
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "let row = $json || {};\n\nfunction pick() {\n  for (let i = 0; i < arguments.length; i++) {\n    const v = arguments[i];\n    if (v !== undefined && v !== null && String(v) !== '') return v;\n  }\n  return '';\n}\n\nfunction yesNo(v) {\n  if (v === true) return 'YES';\n  if (v === false) return 'NO';\n\n  const s = String(v || '').toLowerCase();\n  if (s === 'true') return 'YES';\n  if (s === 'false') return 'NO';\n\n  return '';\n}\n\nconst siblings = Array.isArray(row._inputSiblings) ? row._inputSiblings : [];\nconst firstSibling = siblings.length ? siblings[0] : {};\nconst siblingOriginal = firstSibling && firstSibling.originalInput ? firstSibling.originalInput : {};\nconst originalRow = Object.assign({}, siblingOriginal, row._originalRow || {});\n\nconst websiteCheck =\n  row._websiteCheck && typeof row._websiteCheck === 'object'\n    ? row._websiteCheck\n    : {};\n\nconst rowIdx = pick(\n  row._rowIndex,\n  row.row_id,\n  row._rowId,\n  firstSibling ? firstSibling._rowIndex : ''\n);\n\nconst originalCols = {\n  'Account Name': pick(\n    originalRow['Account Name'],\n    row['Account Name'],\n    row._cleanName,\n    row.company_name,\n    row.Name\n  ),\n\n  'Website': pick(\n    originalRow.Website,\n    row.Website,\n    row.website,\n    row._cleanWebsite,\n    row._resolvedWebsite,\n    row._updatedWebsite\n  ),\n\n  'Domain': pick(\n    originalRow.Domain,\n    row.Domain,\n    row.domain,\n    row._cleanDomain,\n    row._resolvedDomain,\n    row._updatedDomain\n  ),\n\n  'LinkedIn URL': pick(\n    originalRow['LinkedIn URL'],\n    row['LinkedIn URL'],\n    row.linkedin_url,\n    row._resolvedLinkedin,\n    row._updatedLinkedin,\n    row.LinkedIn_Company_URL__c\n  ),\n\n  'Country': pick(\n    originalRow.Country,\n    row.Country,\n    row.country,\n    row._cleanCountry\n  )\n};\n\nconst enrichment = {\n  'Normalized Name': pick(\n    row._cleanName,\n    row.company_name,\n    row['Account Name']\n  ),\n\n  'Updated Account Name': pick(\n    row._fetchedSfName,\n    row._recheckSfName,\n    row._clayCompanyName,\n    row['Account Name'],\n    row.Name,\n    row.company_name,\n    row._cleanName\n  ),\n\n  'Updated Website': pick(\n    row._updatedWebsite,\n    row._fetchedSfWebsite,\n    row._recheckSfWebsite,\n    row._resolvedWebsite,\n    row.Website,\n    row.website,\n    row._url\n  ),\n\n  'Updated Domain': pick(\n    row._updatedDomain,\n    row._resolvedDomain,\n    row._recheckDomain,\n    row._cleanDomain,\n    row.Domain,\n    row.domain\n  ),\n\n  'Updated LinkedIn': pick(\n    row._updatedLinkedin,\n    row._fetchedSfLinkedin,\n    row._recheckSfLinkedin,\n    row._resolvedLinkedin,\n    row['LinkedIn URL'],\n    row.LinkedIn_Company_URL__c\n  ),\n\n  'Updated Country': pick(\n    row._cleanCountry,\n    row.Country,\n    row.country\n  ),\n\n  'Website Check': pick(\n    row.domain_working,\n    websiteCheck.domainWorking,\n    websiteCheck.state === 'working' ? 'TRUE' : '',\n    websiteCheck.state === 'broken' ? 'FALSE' : ''\n  ),\n\n  'Website Check Detail': pick(\n    row.domain_status,\n    websiteCheck.domainStatus,\n    websiteCheck.domain_status,\n    row._reasonCode && String(row._reasonCode).includes('WEBSITE') ? row._reasonDetail : ''\n  ),\n\n  'Website Status Code': pick(\n    row._websiteStatusCode,\n    websiteCheck.statusCode\n  ),\n\n  'SF Account ID': pick(\n    row._accountId,\n    row.Id,\n    row._fetchedSfId,\n    row._recheckSfId,\n    row._sfId,\n    row._fetchSfId\n  ),\n\n  'Default Contact ID': pick(\n    row._sfDefaultContact,\n    row._fetchedSfDefaultContact,\n    row.DEFAULT_CONTACT_ID__c\n  ),\n\n  'CaseSafe ID': pick(\n    row._sfCaseSafe,\n    row._fetchedSfCaseSafe,\n    row.CaseSafe_Account_ID__c\n  ),\n\n  'Employees (LinkedIn)': pick(\n    row._sfEmployees,\n    row._fetchedSfEmployees,\n    row.Number_Of_Employees_On_LinkedIn__c\n  ),\n\n  'Employee Bracket': pick(\n    row._sfEmployeeBracket,\n    row._fetchedSfEmployeeBracket,\n    row.Linkedin_Employee_Bracket__c\n  ),\n\n  'Sector Grouping': pick(\n    row._sfSectorGrouping,\n    row._fetchedSfSectorGrouping,\n    row.Sector_Grouping__c\n  ),\n\n  'Engagement Score': pick(\n    row._sfEngagement,\n    row._fetchedSfEngagement,\n    row.Engagement_Score__c\n  ),\n\n  'Status': pick(\n    row._status,\n    row._processingStage,\n    'unknown'\n  ),\n\n  'Action':\n    row._status === 'existing' ? 'Ready' :\n    row._status === 'new' ? 'Research' :\n    row._status === 'skipped' ? 'Skip' :\n    row._status === 'invalid' ? 'Skip' :\n    row._status === 'error' ? 'Review' :\n    '',\n\n  'Confidence': pick(\n    row._confidenceScore\n  ),\n\n  'Confidence Label': pick(\n    row._confidenceLabel\n  ),\n\n  'Match Source': pick(\n    row._matchSource\n  ),\n\n  'Validation Source': pick(\n    row._validationSource\n  ),\n\n  'Reason Code': pick(\n    row._reasonCode\n  ),\n\n  'Reason': pick(\n    row._reasonDetail,\n    row._validationReason\n  ),\n\n  'Error Detail': pick(\n    row._clayErrorReason,\n    row._errorMessage,\n    row.error,\n    row.message\n  ),\n\n  'Manual Review': yesNo(\n    row._requiresManualReview\n  ),\n\n  'Parent Company': pick(\n    row.parent_company,\n    row['Parent Company']\n  ),\n\n  'Parent Domain': pick(\n    row.parent_domain,\n    row['Parent Domain']\n  ),\n\n  'Parent LinkedIn': pick(\n    row.parent_linkedin,\n    row['Parent LinkedIn']\n  ),\n\n  'Processed At': new Date().toISOString()\n};\n\nreturn {\n  json: {\n    ...originalCols,\n    ...enrichment,\n\n    _rowIndex: rowIdx,\n    _inputSiblings: siblings,\n\n    _slackThreadTs: pick(row._slackThreadTs),\n    _slackChannelId: pick(row._slackChannelId, 'C0ATXUJ2E2G'),\n    _triggerSource: pick(row._triggerSource, 'slack'),\n    _replyEmail: pick(row._replyEmail),\n\n    _useAggregator: row._useAggregator === true,\n    _runId: pick(row._runId),\n    _totalBatches: Number(row._totalBatches || 0),\n    _batchIndex: Number(row._batchIndex || 0),\n    _aggregatorUrl: pick(row._aggregatorUrl),\n    _totalRows: Number(row._totalRows || 0)\n  }\n};"
+      },
+      "id": "7a73b03c-455e-43eb-a5ac-7f8a787911f6",
+      "name": "Collect Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1472,
+        864
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## Company Validator v2 — Simplified\n\n**Bugs fixed:**\n- ❌ Merge node deadlock → ✅ Code node reference\n- ❌ Merge Recheck used Loop Over Items (always got item #1) → ✅ References Quick Validate\n- ❌ Finalize: Skipped was orphaned (no creation gate) → ✅ IF: Has Identifiers? added before Clay\n\n**Removed nodes (vs v1):**\n- Detect Input (merged into Normalize & Build Query)\n- Build Smart SF Query (merged into Normalize & Build Query)\n- Merge node (deadlock risk — replaced by Code node reference)\n- Merge SF + Original Row (merged into Merge SF Result)\n- Check Website1 + Evaluate Results1 (duplicate — removed for SF match path)\n- Serper: LinkedIn Search1 + Parse LinkedIn Result1 (duplicate — one shared node now)\n- Code in JavaScript 2 & 3 (trivial nodes — folded into Return Results)",
+        "height": 300,
+        "width": 600,
+        "color": 2
+      },
+      "id": "dffc4cab-10bc-48a1-bfd3-9312433a1922",
+      "name": "Note: What Changed",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -5680,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ 'never' }}",
+              "rightValue": "matches",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -4928,
+        960
+      ],
+      "id": "37bb05af-bebd-4b5b-89d0-a714abbf97f5",
+      "name": "IF: Skip Broken Domain? (disabled)"
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $json;\n\nconst statusCode = row._websiteCheck?.statusCode ?? row._websiteStatusCode ?? '';\nconst errorCode  = row._websiteCheck?.errorCode ?? row._websiteErrorCode ?? '';\nconst domainStat = row._websiteCheck?.domainStatus ?? row.domain_status ?? '';\nconst domainWork = row._websiteCheck?.domainWorking ?? row.domain_working ?? '';\n\nlet detail = 'Website/domain check indicates the domain is not working.';\nif (statusCode) detail += ` HTTP ${statusCode}.`;\nif (errorCode) detail += ` Error: ${errorCode}.`;\nif (domainStat) detail += ` Status: ${domainStat}.`;\nif (domainWork !== '') detail += ` domain_working: ${domainWork}.`;\n\nreturn [{\n  json: {\n    ...row,\n\n    Status: 'skipped',\n    Action: 'skip',\n    'Match Source': row['Match Source'] || 'none',\n    'Validation Source': row['Validation Source'] || 'website_check',\n    'Reason Code': 'DOMAIN_INCORRECT',\n    'Reason Detail': detail,\n    'Confidence Score': row['Confidence Score'] || 95,\n    'Confidence Label': row['Confidence Label'] || 'high',\n    'Requires Manual Review': row['Requires Manual Review'] || '',\n    'Processing Stage': 'validation_gate',\n\n    // keep source/original values visible in export\n    'Original Website': row['Original Website'] || row._originalRow?.Website || row['Website'] || '',\n    'Original LinkedIn': row['Original LinkedIn'] || row._originalRow?.['LinkedIn URL'] || row['LinkedIn URL'] || '',\n    'Original Domain': row['Original Domain'] || row._originalRow?.Domain || row['Domain'] || '',\n\n    'Updated Website': row['Updated Website'] || row['Website'] || '',\n    'Updated LinkedIn': row['Updated LinkedIn'] || row._resolvedLinkedin || row['LinkedIn URL'] || '',\n    'Updated Domain': row['Updated Domain'] || row._cleanDomain || row['Domain'] || '',\n\n    'Website Changed': row['Website Changed'] || '',\n    'LinkedIn Changed': row['LinkedIn Changed'] || '',\n\n    // explicit debug columns\n    domain_working: row.domain_working ?? '',\n    domain_status: row.domain_status ?? '',\n    _websiteStatusCode: row._websiteStatusCode ?? '',\n    _websiteErrorCode: row._websiteErrorCode ?? '',\n    website_check_state: row._websiteCheck?.state || 'broken'\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        1824
+      ],
+      "id": "b1825832-76fc-4746-ac1b-6d6d17612d64",
+      "name": "Finalize: Domain Skipped"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mode: Run Once for All Items\nconst sfItems = $('SF: Fetch New Account').all();\nconst preItems = $('Build SF Fetch Query').all();\n\nconst maxLen = Math.max(sfItems.length, preItems.length);\n\nreturn Array.from({ length: maxLen }, (_, i) => {\n  const sfRecord = sfItems[i]?.json || {};\n  const pre = preItems[i]?.json || {};\n\n  return {\n    json: {\n      ...pre,\n      _fetchedSfId: sfRecord.Id || pre._fetchSfId || '',\n      _fetchedSfName: sfRecord.Name || '',\n      _fetchedSfWebsite: sfRecord.Website || '',\n      _fetchedSfLinkedin: sfRecord.LinkedIn_Company_URL__c || '',\n      _fetchedSfDefaultContact: sfRecord.DEFAULT_CONTACT_ID__c || '',\n      _fetchedSfCaseSafe: sfRecord.CaseSafe_Account_ID__c || '',\n      _fetchedSfEmployees: sfRecord.Number_Of_Employees_On_LinkedIn__c || '',\n      _fetchedSfEmployeeBracket: sfRecord.Linkedin_Employee_Bracket__c || '',\n      _fetchedSfSectorGrouping: sfRecord.Sector_Grouping__c || '',\n      _fetchedSfEngagement: sfRecord.Engagement_Score__c || ''\n    }\n  };\n});"
+      },
+      "id": "912cc9fa-c6cd-4010-884c-9079a99f6b23",
+      "name": "merge clay and SF",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1024,
+        576
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = $json;\n\nconst li =\n  row._fetchedSfLinkedin ||\n  row._resolvedLinkedin ||\n  row._updatedLinkedin ||\n  row['LinkedIn URL'] ||\n  '';\n\nconst wasCreated = !!row._createdSfId;\n\nreturn [{\n  json: {\n    ...row,\n\n    _accountId: row._fetchedSfId || row._fetchSfId || '',\n    _status: wasCreated ? 'new' : 'existing',\n    _matchSource: li\n      ? 'clay_linkedin'\n      : (row._resolvedDomain || row._updatedDomain ? 'clay_domain' : 'clay_name'),\n\n    _validationSource: 'clay',\n    _reasonCode: wasCreated ? 'CLAY_CREATED' : 'CLAY_MATCHED_EXISTING',\n    _reasonDetail: wasCreated\n      ? 'Account created in Salesforce via Clay.'\n      : 'Clay matched an existing Salesforce account.',\n\n    _confidenceScore: 90,\n    _confidenceLabel: 'high',\n    _requiresManualReview: false,\n    _processingStage: 'clay_finished',\n    _validationStatus: 'valid',\n\n    'Account Name': row._fetchedSfName || row['Account Name'] || row._cleanName || '',\n    'LinkedIn URL': li,\n\n    _updatedWebsite:\n      row._fetchedSfWebsite ||\n      row._resolvedWebsite ||\n      row._updatedWebsite ||\n      row.Website ||\n      '',\n\n    _updatedLinkedin: li,\n\n    _updatedDomain:\n      row._resolvedDomain ||\n      row._updatedDomain ||\n      row._cleanDomain ||\n      row.Domain ||\n      '',\n\n    _sfDefaultContact: row._fetchedSfDefaultContact || '',\n    _sfCaseSafe: row._fetchedSfCaseSafe || '',\n    _sfEmployees: row._fetchedSfEmployees || '',\n    _sfEmployeeBracket: row._fetchedSfEmployeeBracket || '',\n    _sfSectorGrouping: row._fetchedSfSectorGrouping || '',\n    _sfEngagement: row._fetchedSfEngagement || '',\n\n    _errorMessage: ''\n  }\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        576
+      ],
+      "id": "44672ff5-b728-4e91-be2b-53f3bb64492b",
+      "name": "finalize clay result"
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nconst execKey = 'subwf_' + $execution.id;\n\nstore[execKey] = Array.isArray(store[execKey]) ? store[execKey] : [];\n\nstore[execKey].push({\n  ...($json || {}),\n  _ts: Date.now()\n});\n\nreturn [{ json: $json }];"
+      },
+      "id": "caebec5a-e1b7-4f50-bf22-eb2f96c733da",
+      "name": "Collect Row1",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1696,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "xls",
+        "options": {}
+      },
+      "id": "c8815815-10cf-4b12-953c-8a7ed3232b2e",
+      "name": "Convert Batch to CSV",
+      "type": "n8n-nodes-base.convertToFile",
+      "typeVersion": 1.1,
+      "position": [
+        -4848,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nconst metaKey = 'slackMeta_' + $execution.id;\nconst meta = store[metaKey] || {};\ndelete store[metaKey];\n\nconst first = $input.first();\nreturn [{\n  json: {\n    _slackThreadTs:   meta.slackThreadTs   || '',\n    _slackChannelId:  meta.slackChannelId  || 'C0ATXUJ2E2G',\n    _triggerSource:   meta.triggerSource   || 'slack',\n    _replyEmail:      meta.replyEmail      || '',\n    _useAggregator:   !!meta.useAggregator,\n    _runId:           meta.runId           || '',\n    _totalBatches:    Number(meta.totalBatches || 0),\n    _batchIndex:      Number(meta.batchIndex  || 0),\n    _aggregatorUrl:   meta.aggregatorUrl    || '',\n    _deliveryChannel: meta.deliveryChannel  || (meta.triggerSource === 'slack' ? 'slack' : 'email')\n  },\n  binary: first.binary\n}];"
+      },
+      "id": "e6163f8e-5605-425f-94c4-6cc59cb675de",
+      "name": "Attach Upload Meta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -4592,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "file",
+        "options": {
+          "channelId": "={{ $json._slackChannelId || 'C0ATXUJ2E2G' }}",
+          "initialComment": "📊 Batch enrichment complete.",
+          "threadTs": "={{ $json._slackThreadTs }}"
+        }
+      },
+      "id": "bd750f20-7b95-4110-a55f-a87f731fa0d9",
+      "name": "Upload Batch CSV to Slack",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.4,
+      "position": [
+        -3952,
+        624
+      ],
+      "webhookId": "238aef50-759e-44b6-8759-b2e7db035e61",
+      "credentials": {
+        "slackApi": {
+          "id": "gHVA0LYQyhe0Egza",
+          "name": "slack Auto Profile  Builder"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 3
+          },
+          "conditions": [
+            {
+              "id": "form-trigger-cond-001",
+              "leftValue": "={{ $json._triggerSource }}",
+              "rightValue": "form",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7596542c-f72e-46c8-8198-97f0bb50a7da",
+      "name": "IF: Form Trigger?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.3,
+      "position": [
+        -4256,
+        624
+      ]
+    },
+    {
+      "parameters": {
+        "toRecipients": "={{ $json._replyEmail }}",
+        "subject": "={{ 'Your Account Match Results — ' + $now.format('dd MMM yyyy') }}",
+        "bodyContent": "Hi,\n\nYour company matching run has completed. Please find the enriched CSV attached.\n\nThe file contains enriched account data including Salesforce IDs, LinkedIn URLs, website status, and match confidence scores.\n\nThanks ",
+        "additionalFields": {
+          "attachments": {
+            "attachments": [
+              {
+                "binaryPropertyName": "data"
+              }
+            ]
+          }
+        }
+      },
+      "id": "127a26a5-f31b-4dde-ab2c-ce8083c761c9",
+      "name": "Email: Send Results",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        -4032,
+        464
+      ],
+      "webhookId": "162320d6-3639-457b-92cf-a41d78d98990",
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "id": "OIZmG35bq298dfca",
+          "name": "Microsoft Outlook OAuth2 API"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "content": "## ⚙️ SUB-WORKFLOW — How it works\n\nCalled by the parent for **each company row** (one at a time).\n\n**Processing pipeline per row:**\n1. Normalize name/domain/LinkedIn\n2. Salesforce lookup (by LinkedIn slug, domain, or name)\n3. If found & validated <90 days → return cached result\n4. Website check (HEAD request)\n5. Serper LinkedIn search (if not already found)\n6. AI Agent research (if LinkedIn still missing)\n7. Salesforce re-check with enriched identifiers\n8. Clay enrichment → creates or matches SF account\n\nResults are stored in global state. When the loop ends, `Build Batch Output` collects all rows into a single CSV.",
+        "height": 300,
+        "width": 540,
+        "color": 2
+      },
+      "id": "c7315a91-e53d-4dee-af7a-2dbaad1daa64",
+      "name": "Note: Sub-Workflow Entry",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -6080,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 🔶 CLAY INTEGRATION\n\n**What Clay receives:**\n`company_domain`, `company_name`, `linkedin_url`, `website`, `country`, `row_id`, `callback_url`\n\n**What Clay does:**\nLooks up or creates a Salesforce account and calls back the workflow with `created_sf_id` (new) or `existing_sf_id` (matched).\n\n**Callback:** n8n waits up to **30 minutes** at the `Wait for Clay` node.\nIf no callback arrives, the row is marked as an error.\n\n**Parse Clay Response** extracts the SF ID, then `SF: Fetch New Account` pulls the full account record so all SF fields are available in the output.",
+        "height": 260,
+        "width": 500,
+        "color": 5
+      },
+      "id": "59169e40-f0fd-4518-870e-d0376bb48603",
+      "name": "Note: Clay Integration",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -544,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "content": "## 📤 OUTPUT & DELIVERY\n\n**6 exit paths per row** (all collected into one CSV):\n- **Cached** — SF account validated <90 days ago → Ready\n- **Existing Match** — found in SF by LinkedIn/domain/name → Ready\n- **Existing (Re-check)** — found in SF after AI enrichment → Ready\n- **Invalid** — AI found the company is defunct/merged → Skip\n- **Skipped** — no domain or LinkedIn to create SF record → Review\n- **Error / Unreachable** — technical failure or dead domain → Review\n\n**Delivery routing (`IF: Form Trigger?`):**\n- Slack trigger → upload CSV to thread\n- Form trigger → email CSV to submitter via Microsoft Outlook\n\n⚠️ Outlook credentials must be configured in n8n before email delivery works.",
+        "height": 300,
+        "width": 540,
+        "color": 4
+      },
+      "id": "e6150442-041c-41f1-b1e7-2be75b529d58",
+      "name": "Note: Output Routing",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -5680,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://engagetech.lightning.force.com/services/data/v63.0/sobjects/Account/{{ $json._recheckSfId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "salesforceOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"Website_Check__c\": \"{{ ($json._websiteCheck && $json._websiteCheck.domainWorking) ? $json._websiteCheck.domainWorking : $('Evaluate Website').item.json.domain_working }}\",\n  \"LinkedIn_Company_URL__c\": \"{{ $('Quick Validate').item.json._updatedLinkedin }}\",\n  \"Last_Account_AI_Research_Update__c\": \"{{$now.toISO()}}\"\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "fc08698b-5370-4143-8ea0-eb1500173352",
+      "name": "HTTP: SF Account Update",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -608,
+        464
+      ],
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "Q1mSnpKbM1rLne5i",
+          "name": "Salesforce account 6"
+        }
+      },
+      "continueOnFail": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "=https://engagetech.lightning.force.com/services/data/v63.0/sobjects/Account/{{ $json._sfId }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "salesforceOAuth2Api",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"Website_Check__c\": \"{{ ($json._websiteCheck && $json._websiteCheck.domainWorking) ? $json._websiteCheck.domainWorking : $json.domain_working }}\",\n  \"Last_Account_AI_Research_Update__c\": \"{{$now.toISO()}}\"\n}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "a1cef2c4-93c1-42e9-a6cd-fae2bd28ad11",
+      "name": "HTTP: SF Account Update1",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.3,
+      "position": [
+        -3184,
+        512
+      ],
+      "credentials": {
+        "salesforceOAuth2Api": {
+          "id": "Q1mSnpKbM1rLne5i",
+          "name": "Salesforce account 6"
+        }
+      },
+      "continueOnFail": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const store = $getWorkflowStaticData('global');\nconst execKey = 'subwf_' + $execution.id;\nconst metaKey = 'slackMeta_' + $execution.id;\n\nconst rows = Array.isArray(store[execKey]) ? store[execKey] : [];\ndelete store[execKey];\n\nfunction pick(...vals) {\n  for (const v of vals) {\n    if (v !== undefined && v !== null && String(v) !== '') return v;\n  }\n  return '';\n}\n\nfunction yesNo(v) {\n  if (v === true) return 'YES';\n  if (v === false) return 'NO';\n\n  const s = String(v || '').toLowerCase();\n  if (s === 'true') return 'YES';\n  if (s === 'false') return 'NO';\n\n  return '';\n}\n\nfunction buildRow(row) {\n  row = row || {};\n\n  const sibling =\n    Array.isArray(row._inputSiblings) && row._inputSiblings.length\n      ? row._inputSiblings[0]\n      : {};\n\n  const original = {\n    ...(sibling.originalInput || {}),\n    ...(row._originalRow || {})\n  };\n\n  return {\n    'Account Name': pick(original['Account Name'], row['Account Name'], row._cleanName, row.company_name, row.Name),\n    'Website': pick(original.Website, row.Website, row.website, row._cleanWebsite, row._resolvedWebsite, row._updatedWebsite),\n    'Domain': pick(original.Domain, row.Domain, row.domain, row._cleanDomain, row._resolvedDomain, row._updatedDomain),\n    'LinkedIn URL': pick(original['LinkedIn URL'], row['LinkedIn URL'], row.linkedin_url, row._resolvedLinkedin, row._updatedLinkedin, row.LinkedIn_Company_URL__c),\n    'Country': pick(original.Country, original['Country/Region'], row.Country, row.country, row._cleanCountry),\n    'City': pick(original.City, row.City, row.city),\n    'State/Province': pick(original['State/Province'], row['State/Province']),\n    'Address': pick(original.Address, row.Address),\n    'Postal Code': pick(original['Postal Code'], row['Postal Code']),\n    'Region': pick(original.Region, row.Region),\n\n    'Normalized Name': pick(row._cleanName, row.company_name, row['Account Name']),\n    'Updated Account Name': pick(row._fetchedSfName, row._recheckSfName, row._clayCompanyName, row['Account Name'], row.Name, row.company_name, row._cleanName),\n    'Updated Website': pick(row._updatedWebsite, row._fetchedSfWebsite, row._recheckSfWebsite, row._resolvedWebsite, row.Website, row.website, row._url),\n    'Updated Domain': pick(row._updatedDomain, row._resolvedDomain, row._recheckDomain, row._cleanDomain, row.Domain, row.domain),\n    'Updated LinkedIn': pick(row._updatedLinkedin, row._fetchedSfLinkedin, row._recheckSfLinkedin, row._resolvedLinkedin, row['LinkedIn URL'], row.LinkedIn_Company_URL__c),\n    'Updated Country': pick(row._cleanCountry, row.Country, row.country, original.Country, original['Country/Region']),\n\n    'Website Check': pick(row.domain_working, row._websiteCheck?.domainWorking),\n    'Website Check Detail': pick(row.domain_status, row._websiteCheck?.domainStatus),\n    'Website Status Code': pick(row._websiteStatusCode, row._websiteCheck?.statusCode),\n\n    'SF Account ID': pick(row._accountId, row.Id, row._fetchedSfId, row._recheckSfId, row._sfId, row._fetchSfId),\n    'Default Contact ID': pick(row._sfDefaultContact, row._fetchedSfDefaultContact, row.DEFAULT_CONTACT_ID__c),\n    'CaseSafe ID': pick(row._sfCaseSafe, row._fetchedSfCaseSafe, row.CaseSafe_Account_ID__c),\n    'Employees (LinkedIn)': pick(row._sfEmployees, row._fetchedSfEmployees, row.Number_Of_Employees_On_LinkedIn__c),\n    'Employee Bracket': pick(row._sfEmployeeBracket, row._fetchedSfEmployeeBracket, row.Linkedin_Employee_Bracket__c),\n    'Sector Grouping': pick(row._sfSectorGrouping, row._fetchedSfSectorGrouping, row.Sector_Grouping__c),\n    'Engagement Score': pick(row._sfEngagement, row._fetchedSfEngagement, row.Engagement_Score__c),\n\n    'Status': pick(row._status, row._processingStage, 'unknown'),\n    'Action':\n      row._status === 'existing' ? 'Ready' :\n      row._status === 'new' ? 'Research' :\n      row._status === 'skipped' ? 'Skip' :\n      row._status === 'invalid' ? 'Skip' :\n      row._status === 'error' ? 'Review' : '',\n\n    'Confidence': pick(row._confidenceScore),\n    'Confidence Label': pick(row._confidenceLabel),\n    'Match Source': pick(row._matchSource),\n    'Validation Source': pick(row._validationSource),\n    'Reason Code': pick(row._reasonCode),\n    'Reason': pick(row._reasonDetail, row._validationReason),\n    'Error Detail': pick(row._clayErrorReason, row._errorMessage, row.error, row.message),\n    'Manual Review': yesNo(row._requiresManualReview),\n\n    'Parent Company': pick(row.parent_company),\n    'Parent Domain': pick(row.parent_domain),\n    'Parent LinkedIn': pick(row.parent_linkedin),\n\n    'Processed At': new Date().toISOString()\n  };\n}\n\nif (!rows.length) {\n  return [{\n    json: {\n      'Account Name': '',\n      'Status': 'error',\n      'Action': 'Review',\n      'Reason Code': 'NO_ROWS_COLLECTED',\n      'Reason': 'No rows reached Collect Row1.',\n      'Manual Review': 'YES',\n      'Processed At': new Date().toISOString()\n    }\n  }];\n}\n\nrows.sort((a, b) => Number(a._rowIndex || 0) - Number(b._rowIndex || 0));\n\nconst first = rows[0] || {};\n\nstore[metaKey] = {\n  slackThreadTs: pick(first._slackThreadTs),\n  slackChannelId: pick(first._slackChannelId, 'C0ATXUJ2E2G'),\n  replyEmail: pick(first._replyEmail),\n  triggerSource: pick(first._triggerSource, 'slack'),\n  useAggregator: first._useAggregator === true,\n  runId: pick(first._runId),\n  totalBatches: Number(first._totalBatches || 0),\n  batchIndex: Number(first._batchIndex || 0),\n  aggregatorUrl: pick(first._aggregatorUrl),\n  deliveryChannel: pick(first._triggerSource, 'slack') === 'form' ? 'email' : 'slack'\n};\n\nreturn rows.map(row => ({\n  json: buildRow(row)\n}));"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -5152,
+        784
+      ],
+      "id": "32230654-0b66-4668-83e8-6fe9fdd891fd",
+      "name": "Code in JavaScript"
+    }
+  ],
+  "pinData": {
+    "When Executed by Another Workflow": [
+      {
+        "json": {
+          "Account Name": "Accelleran",
+          "Website": "https://www.accelleran.com/",
+          "Domain": "accelleran.com",
+          "LinkedIn URL": "",
+          "Country": "Belgium",
+          "_url": "https://www.accelleran.com",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 0
+        }
+      },
+      {
+        "json": {
+          "Account Name": "Arctos Labs",
+          "Website": "https://www.arctoslabs.com/",
+          "Domain": "arctoslabs.com",
+          "LinkedIn URL": "",
+          "Country": "Sweden",
+          "_url": "https://www.arctoslabs.com",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 1
+        }
+      },
+      {
+        "json": {
+          "Account Name": "AICO Software",
+          "Website": "https://www.aico-software.at/",
+          "Domain": "aico-software.at",
+          "LinkedIn URL": "",
+          "Country": "Austria",
+          "_url": "https://www.aico-software.at",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 2
+        }
+      },
+      {
+        "json": {
+          "Account Name": "Beia Consult International",
+          "Website": "https://www.beiaro.eu/",
+          "Domain": "beiaro.eu",
+          "LinkedIn URL": "",
+          "Country": "Romania",
+          "_url": "https://www.beiaro.eu",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 3
+        }
+      },
+      {
+        "json": {
+          "Account Name": "Cognitive Innovations",
+          "Website": "https://cogninn.com/",
+          "Domain": "cogninn.com",
+          "LinkedIn URL": "",
+          "Country": "Greece",
+          "_url": "https://cogninn.com",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 4
+        }
+      },
+      {
+        "json": {
+          "Account Name": "DeFuTech UG",
+          "Website": "https://www.defutech.de/en/research",
+          "Domain": "defutech.de",
+          "LinkedIn URL": "",
+          "Country": "Germany",
+          "_url": "https://www.defutech.de",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 5
+        }
+      },
+      {
+        "json": {
+          "Account Name": "LioniX International",
+          "Website": "https://www.lionix-international.com/",
+          "Domain": "lionix-international.com",
+          "LinkedIn URL": "",
+          "Country": "Netherlands",
+          "_url": "https://www.lionix-international.com",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 6
+        }
+      },
+      {
+        "json": {
+          "Account Name": "Magister Solutions",
+          "Website": "https://www.magister.fi/",
+          "Domain": "magister.fi",
+          "LinkedIn URL": "",
+          "Country": "Finland",
+          "_url": "https://www.magister.fi",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 7
+        }
+      },
+      {
+        "json": {
+          "Account Name": "Nemergent Solutions",
+          "Website": "https://nemergent-solutions.com/",
+          "Domain": "nemergent-solutions.com",
+          "LinkedIn URL": "",
+          "Country": "Spain",
+          "_url": "https://nemergent-solutions.com",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 8
+        }
+      },
+      {
+        "json": {
+          "Account Name": "Oraxio",
+          "Website": "https://www.oraxio.fr/",
+          "Domain": "oraxio.fr",
+          "LinkedIn URL": "",
+          "Country": "France",
+          "_url": "https://www.oraxio.fr",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 9
+        }
+      },
+      {
+        "json": {
+          "Account Name": "ACTA Ltd",
+          "Website": "https://www.acta.com.gr/",
+          "Domain": "acta.com.gr",
+          "LinkedIn URL": "",
+          "Country": "Greece",
+          "_url": "https://www.acta.com.gr",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 10
+        }
+      },
+      {
+        "json": {
+          "Account Name": "AppArt",
+          "Website": "https://app-art.gr/",
+          "Domain": "app-art.gr",
+          "LinkedIn URL": "",
+          "Country": "Greece",
+          "_url": "https://app-art.gr",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 11
+        }
+      },
+      {
+        "json": {
+          "Account Name": "CyberEthics Lab.",
+          "Website": "https://www.cyberethicslab.com/",
+          "Domain": "cyberethicslab.com",
+          "LinkedIn URL": "",
+          "Country": "Italy",
+          "_url": "https://www.cyberethicslab.com",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 12
+        }
+      },
+      {
+        "json": {
+          "Account Name": "Cumucore",
+          "Website": "https://www.cumucore.com/",
+          "Domain": "cumucore.com",
+          "LinkedIn URL": "",
+          "Country": "Finland",
+          "_url": "https://www.cumucore.com",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 13
+        }
+      },
+      {
+        "json": {
+          "Account Name": "Digital Twin",
+          "Website": "https://www.digitaltwin.technology/",
+          "Domain": "digitaltwin.technology",
+          "LinkedIn URL": "",
+          "Country": "UK",
+          "_url": "https://www.digitaltwin.technology",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 14
+        }
+      },
+      {
+        "json": {
+          "Account Name": "Ng-voice GmbH",
+          "Website": "https://www.ng-voice.com/",
+          "Domain": "ng-voice.com",
+          "LinkedIn URL": "",
+          "Country": "Austria",
+          "_url": "https://www.ng-voice.com",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 15
+        }
+      },
+      {
+        "json": {
+          "Account Name": "Nouveaucomm",
+          "Website": "http://www.nouveaucomm.com/",
+          "Domain": "nouveaucomm.com",
+          "LinkedIn URL": "",
+          "Country": "Germany",
+          "_url": "https://www.nouveaucomm.com",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 16
+        }
+      },
+      {
+        "json": {
+          "Account Name": "pureLiFi",
+          "Website": "https://www.purelifi.com/",
+          "Domain": "purelifi.com",
+          "LinkedIn URL": "",
+          "Country": "UK",
+          "_url": "https://www.purelifi.com",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 17
+        }
+      },
+      {
+        "json": {
+          "Account Name": "Visiona",
+          "Website": "https://visiona-ip.es/",
+          "Domain": "visiona-ip.es",
+          "LinkedIn URL": "",
+          "Country": "Spain",
+          "_url": "https://visiona-ip.es",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "UNKNOWN",
+          "domain_status": "timeout_verify_manually",
+          "_websiteStatusCode": "",
+          "_websiteErrorCode": "ECONNABORTED",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 18
+        }
+      },
+      {
+        "json": {
+          "Account Name": "West Aquila",
+          "Website": "https://www.westaquila.com/",
+          "Domain": "westaquila.com",
+          "LinkedIn URL": "",
+          "Country": "Sweden",
+          "_url": "https://www.westaquila.com",
+          "_domainKey": "Website",
+          "_source": "csv",
+          "_triggerSource": "slack",
+          "_replyEmail": "",
+          "_inputMode": "csv_only",
+          "domain_working": "TRUE",
+          "domain_status": "responded_200",
+          "_websiteStatusCode": 200,
+          "_websiteErrorCode": "",
+          "_slackThreadTs": "1776954618.975669",
+          "_slackChannelId": "C0ATXUJ2E2G"
+        },
+        "pairedItem": {
+          "item": 19
+        }
+      }
+    ]
+  },
+  "connections": {
+    "When Executed by Another Workflow": {
+      "main": [
+        [
+          {
+            "node": "Stamp Row Index",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Loop Over Items": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Normalize & Build Query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize & Build Query": {
+      "main": [
+        [
+          {
+            "node": "IF: Skip Broken Domain? (disabled)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SF: Account Search": {
+      "main": [
+        [
+          {
+            "node": "Merge SF Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize: Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge SF Result": {
+      "main": [
+        [
+          {
+            "node": "IF: Cached?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Cached?": {
+      "main": [
+        [
+          {
+            "node": "Finalize: Cached",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check Website",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize: Cached": {
+      "main": [
+        [
+          {
+            "node": "Collect Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: SF Found?": {
+      "main": [
+        [
+          {
+            "node": "IF: SF Has LinkedIn?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP: SF Account Update1",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Serper: LinkedIn Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: SF Has LinkedIn?": {
+      "main": [
+        [
+          {
+            "node": "Finalize: Existing Match",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize: Existing Match",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Website": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Website",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Website": {
+      "main": [
+        [
+          {
+            "node": "IF: Website Reachable?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Website Reachable?": {
+      "main": [
+        [
+          {
+            "node": "IF: SF Found?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize: Unreachable",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize: Unreachable": {
+      "main": [
+        [
+          {
+            "node": "Collect Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Serper: LinkedIn Search": {
+      "main": [
+        [
+          {
+            "node": "Parse Serper Result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Parse Serper Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Serper Result": {
+      "main": [
+        [
+          {
+            "node": "IF: Route to Existing?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Route to Existing?": {
+      "main": [
+        [
+          {
+            "node": "Finalize: Existing Match",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF: LinkedIn Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize: Existing Match": {
+      "main": [
+        [
+          {
+            "node": "Collect Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: LinkedIn Found?": {
+      "main": [
+        [
+          {
+            "node": "Quick Validate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Agent: Company Assessor",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent: Company Assessor": {
+      "main": [
+        [
+          {
+            "node": "Quick Validate",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Handle AI Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent: Company Assessor",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tool: web_search": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent: Company Assessor",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Quick Validate": {
+      "main": [
+        [
+          {
+            "node": "IF: Company Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Company Valid?": {
+      "main": [
+        [
+          {
+            "node": "Build Recheck Query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize: Invalid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize: Invalid": {
+      "main": [
+        [
+          {
+            "node": "Collect Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Recheck Query": {
+      "main": [
+        [
+          {
+            "node": "SF: Recheck Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SF: Recheck Search": {
+      "main": [
+        [
+          {
+            "node": "Merge Recheck",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize: Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge Recheck": {
+      "main": [
+        [
+          {
+            "node": "IF: Already in SF?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Already in SF?": {
+      "main": [
+        [
+          {
+            "node": "Finalize: Existing (Re-check)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "HTTP: SF Account Update",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "IF: Has Identifiers?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize: Existing (Re-check)": {
+      "main": [
+        [
+          {
+            "node": "Collect Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Has Identifiers?": {
+      "main": [
+        [
+          {
+            "node": "Clay: Enrich Company",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize: Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize: Skipped": {
+      "main": [
+        [
+          {
+            "node": "Collect Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Clay: Enrich Company": {
+      "main": [
+        [
+          {
+            "node": "Wait for Clay",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize: Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Clay": {
+      "main": [
+        [
+          {
+            "node": "Parse Clay Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse Clay Response": {
+      "main": [
+        [
+          {
+            "node": "IF: Has SF ID?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Has SF ID?": {
+      "main": [
+        [
+          {
+            "node": "Build SF Fetch Query",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Finalize: Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build SF Fetch Query": {
+      "main": [
+        [
+          {
+            "node": "SF: Fetch New Account",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "SF: Fetch New Account": {
+      "main": [
+        [
+          {
+            "node": "merge clay and SF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize: Error": {
+      "main": [
+        [
+          {
+            "node": "Collect Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle AI Error": {
+      "main": [
+        [
+          {
+            "node": "Collect Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Row": {
+      "main": [
+        [
+          {
+            "node": "Collect Row1",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Skip Broken Domain? (disabled)": {
+      "main": [
+        [
+          {
+            "node": "Finalize: Domain Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "SF: Account Search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finalize: Domain Skipped": {
+      "main": [
+        [
+          {
+            "node": "Collect Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "merge clay and SF": {
+      "main": [
+        [
+          {
+            "node": "finalize clay result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "finalize clay result": {
+      "main": [
+        [
+          {
+            "node": "Collect Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Collect Row1": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Convert Batch to CSV": {
+      "main": [
+        [
+          {
+            "node": "Attach Upload Meta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Attach Upload Meta": {
+      "main": [
+        [
+          {
+            "node": "IF: Form Trigger?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "IF: Form Trigger?": {
+      "main": [
+        [
+          {
+            "node": "Email: Send Results",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Upload Batch CSV to Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Stamp Row Index": {
+      "main": [
+        [
+          {
+            "node": "Dedupe By Domain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dedupe By Domain": {
+      "main": [
+        [
+          {
+            "node": "Loop Over Items",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Convert Batch to CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "28ccdb31-f5cd-4bd5-96f5-3a1379dec95d",
+  "meta": {
+    "instanceId": "e9cede33a723de861755fc4c3b19745bba65cbc53a84a89eef946fc41c7f58e4"
+  },
+  "id": "1V8p3x7pRlZjc0zR",
+  "tags": []
+}
